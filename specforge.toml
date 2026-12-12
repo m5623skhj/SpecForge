@@ -6,6 +6,7 @@ min_evidence_prs = 2       # 같은 규칙에서 오탐·누락·부분 유효�
 weekdays = [1]             # UTC 월요일=1 … 일요일=7. []이면 수동 실행만
 retention_days = 90        # 리뷰와 판정 아티팩트 보관 일수 (저장소 상한 이내)
 archive_days = 90          # 병합 이력과 회귀 사례 보관 일수 (retention_days 이상)
+min_failed_cases = 2       # 작업 스킬·명세 개선 제안에 필요한 서로 다른 실패 예제 수
 
 [model]
 name = "gpt-4.1-mini"      # OpenAI Chat Completions JSON 모드 지원 모델
@@ -26,7 +27,33 @@ max_cost_growth_percent = 20
 max_time_growth_percent = 20
 retry_margin_pp = 1        # F1 하한과의 차이가 이 값 미만이면 추가 비교. 0이면 끔
 max_runs = 5               # 최초 비교를 포함한 최대 반복 수
+min_task_gain_pp = 1       # 일반 작업 스킬·명세의 벤치마크 점수 최소 개선 폭
 
 [approval]
 required_reviews = 1       # 최신 커밋을 승인해야 하는 서로 다른 담당자 수
 reviewers = []             # GitHub 로그인 목록. []이면 저장소 쓰기 권한자 전체
+
+# 대상별 리뷰어. 경로는 저장소 루트 기준이며 *는 하위 경로도 포함합니다.
+# skill → specification → code 순서로 분류합니다. 비활성 대상은 다른 대상에 넘기지 않습니다.
+# 각 대상의 quality 테이블에 [quality]의 키를 추가하면 해당 대상만 덮어씁니다.
+[targets.code]
+enabled = true
+patterns = ["*"]
+min_benchmark_percent = 80  # 코드 결함 검출 F1
+max_regressions = 0         # 기존에 통과하던 벤치마크 중 실패 허용 건수
+
+[targets.skill]
+enabled = true
+patterns = ["SKILL.md", "*/SKILL.md", "skills/*", ".agents/skills/*", "*/agents/openai.yaml"]
+min_benchmark_percent = 80  # 지시사항과 기대 출력이 일치한 사례 비율
+max_regressions = 0
+[targets.skill.quality]
+min_p1_cases = 0
+
+[targets.specification]
+enabled = true
+patterns = ["specs/*", "specifications/*", "*.md", "*.rst", "*.spec", "*.schema.json"]
+min_benchmark_percent = 80  # 기대 요구사항 충족률
+max_regressions = 0
+[targets.specification.quality]
+min_p1_cases = 0

@@ -56,11 +56,12 @@ class ConnectionTests(unittest.TestCase):
     @patch("specforge.workflows.save")
     @patch("specforge.workflows.comment")
     @patch("specforge.workflows.review")
-    @patch("specforge.workflows.diff", return_value="diff")
+    @patch("specforge.workflows.diff", return_value="diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -0,0 +1 @@\n+x\n")
     def test_review_event_and_feedback_command(self, diff, review, comment, save):
         review.return_value = dict(findings=[])
-        workflows.collect(dict(pull_request=dict(number=9, base=dict(sha="A"), head=dict(sha="B"))),
-                          core.load())
+        cfg = core.load()
+        cfg["targets"]["code"].update(enabled=True, patterns=["*.py"])
+        workflows.collect(dict(pull_request=dict(number=9, base=dict(sha="A"), head=dict(sha="B"))), cfg)
         diff.assert_called_once_with("A", "B")
         self.assertEqual(save.call_args.args[0]["run"], 24)
         self.assertIn("/specforge triage 24", comment.call_args.args[1])

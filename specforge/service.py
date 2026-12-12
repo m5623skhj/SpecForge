@@ -10,7 +10,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from .core import REVIEW, ROOT, RULES, SKILLS, digest, index, require
+from .core import REVIEWERS, ROOT, SKILLS, digest, index, require
+from .targets import restore, target_of
 
 
 def encode(data):
@@ -103,12 +104,14 @@ def records():
             if item["expired"]:
                 continue
             if item["name"].startswith("sf-confirm-"):
-                confirmed.append(artifact(item, "feedback", "issue_comment"))
+                record = artifact(item, "feedback", "issue_comment")
+                confirmed.extend(record.get("samples", [record]))
             if item["name"].startswith("sf-archive-"):
                 previous = artifact(item, "archive", "pull_request_target")
-                consumed.update(previous["report"]["batch_prs"])
+                report = previous["report"]
+                consumed.update((report.get("target", "code"), pr) for pr in report["batch_prs"])
                 confirmed.extend(previous["regression"])
-    return [r for r in confirmed if r["pr"] not in consumed]
+    return [r for r in confirmed if (r.get("target", "code"), r["pr"]) not in consumed]
 
 
 def ask(instructions, payload, model):
@@ -145,12 +148,13 @@ def skill(name):
     return (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
 
 
-def baseline():
-    return {path: (ROOT / path).read_text(encoding="utf-8") for path in (REVIEW, RULES)}
+def baseline(target="code"):
+    return {path: (ROOT / path).read_text(encoding="utf-8") for path in REVIEWERS[target]}
 
 
 def review(version, patch, model):
-    response, stats = ask(version[REVIEW], dict(rules=version[RULES], diff=patch), model)
+    prompt, catalog = REVIEWERS[target_of(version)]
+    response, stats = ask(version[prompt], dict(rules=version[catalog], diff=patch), model)
     findings = response["findings"]
     index(findings)
     return dict(stats, findings=findings)
@@ -169,7 +173,7 @@ def runner(version, candidate, model):
     def run(case, side, attempt):
         pr = case["pr"]
         if pr not in patches:
-            patch = diff(case["base"], case["head"])
+            patch = restore(diff(case["base"], case["head"]), case.get("paths"))
             require(digest(patch) == case["diff_hash"], "Review input changed")
             patches[pr] = patch
         if side == 0 and attempt == 1 and case["version"] == digest(encode(version)) and case["model"] == model:

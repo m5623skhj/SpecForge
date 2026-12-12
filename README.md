@@ -1,13 +1,26 @@
 # SpecForge
 
-SpecForge는 사람이 확인한 PR 리뷰의 오탐과 누락을 모아 리뷰 규칙을 개선합니다. 기존 규칙과 후보 규칙을 같은 변경 내역에서 비교하고, 품질·비용·시간 기준을 통과한 경우에만 초안 PR을 엽니다. 최종 병합은 담당자가 결정합니다.
+SpecForge는 코드·스킬·명세서 변경을 검토하고, 리뷰 규칙과 등록된 작업 지시를 개선합니다. 실제 PR의 판정 기록이나 실행 예제에서 반복되는 오류를 찾고, 독립된 검증 데이터에서 기준을 통과한 변경만 초안 PR로 제안합니다. 최종 병합은 담당자가 결정합니다.
 
 **운영 설정은 [specforge.toml](specforge.toml) 한 파일에서 변경합니다.** 각 항목 옆에 단위와 허용 범위를 적었습니다. 설정 변경은 기본 브랜치에 병합한 뒤 새 실행부터 적용됩니다.
+
+## 어떤 대상을 평가하나요?
+
+| 대상 | PR에서 정적으로 검토할 내용 | 실행 벤치마크 지표 |
+| --- | --- | --- |
+| [코드](skills/review/rules.md) | 경계값, 자원 관리, 동시성 | 파일·줄·규칙·심각도가 일치한 지적의 F1 |
+| [스킬](skills/review-skill/rules.md) | 지시 충돌, 입력·출력, 하위 스킬, 권한, 종료 조건 | 기대 결과를 충족한 사례 비율 |
+| [명세서](skills/review-specification/rules.md) | 요구사항 충돌, 예외 조건, 측정 가능성, 호환성 | 충족한 요구사항 비율 |
+
+PR에서는 변경된 텍스트만 검토합니다. 스킬이나 명세가 **실제로 어떤 결과를 내는지** 확인하려면 해당 파일과 입력·기대 결과를 [벤치마크](benchmarks)에 등록합니다. 모델에는 지시문과 입력만 전달하고 [평가기](specforge/benchmark.py)가 기대 결과와 비교합니다. 모델이 생성한 코드나 셸 명령을 실행하지 않습니다.
 
 ## 설정 바꾸기
 
 | 바꾸려는 항목 | 설정 키 | 적용 방식 |
 | --- | --- | --- |
+| 대상과 경로 | `targets.<대상>.enabled`, `patterns` | 저장소 상대 경로를 skill → specification → code 순으로 분류합니다. `*`는 하위 경로도 포함합니다. 비활성 대상은 건너뜁니다. |
+| 대상별 검증 | `targets.<대상>.min_benchmark_percent`, `max_regressions` | 벤치마크 최소 점수와 기존 성공 사례의 실패 허용 건수를 지정합니다. 대상별 `quality`는 공통값을 덮어씁니다. |
+| 작업 스킬·명세 개선 | `batch.min_failed_cases`, `quality.min_task_gain_pp` | 개선용 실패 사례 수와 검증 점수의 최소 개선 폭을 지정합니다. |
 | 분석 주기와 표본 | `batch.weekdays`, `min_prs`, `validation_percent` | UTC 요일과 판정 완료 PR 수를 지정합니다. 검증 비율을 빼고 남은 표본은 개선에 사용합니다. |
 | 개선 근거 | `batch.min_evidence_prs` | 동일 규칙에서 오탐·부분 유효·누락이 발생한 서로 다른 PR 수의 하한입니다. |
 | 보관 기간 | `batch.retention_days`, `archive_days` | 리뷰·판정·검증 보고서와 병합 이력의 만료일을 각각 설정합니다. 저장소의 아티팩트 보관 한도 안에서 지정합니다. |
@@ -22,7 +35,7 @@ SpecForge는 사람이 확인한 PR 리뷰의 오탐과 누락을 모아 리뷰 
 
 ## 시작하기
 
-1. 리뷰 대상 저장소의 기본 브랜치에 `skills/`, `specforge/`, `tests/`, `specforge.toml`, `.gitignore`와 [.github/workflows](.github/workflows)의 워크플로를 함께 배치합니다. 한 저장소에서 리뷰와 개선을 모두 실행합니다.
+1. 리뷰 대상 저장소의 기본 브랜치에 `skills/`, `specs/`, `benchmarks/`, `specforge/`, `tests/`, `specforge.toml`, `.gitignore`와 [.github/workflows](.github/workflows)의 워크플로를 함께 배치합니다. 한 저장소에서 리뷰와 개선을 모두 실행합니다.
 2. GitHub Actions Secret에 `OPENAI_API_KEY`를 추가합니다. 실행기는 OpenAI Chat Completions의 JSON 모드를 사용합니다. 모델에 변경 내역과 리뷰 의견을 전송할 수 있는 저장소에서만 사용하세요.
 3. 개선안 자동 게시가 필요할 때만 저장소 Actions 설정에서 GitHub Actions의 PR 생성을 허용합니다. 기본 브랜치 보호 규칙에 **`specforge/quality`와 `specforge/approval`** 을 필수 상태 검사로 등록하고 병합 전 최신 브랜치 반영을 요구합니다. 상태 검사 등록 전에는 실패한 검사만으로 병합이 차단되지 않습니다.
 4. 같은 저장소에서 일반 PR을 열고 리뷰 댓글의 실행 번호로 아래 판정 절차를 진행합니다. 표본이 모이면 **Actions → SpecForge Improve → Run workflow**에서 기본 브랜치를 선택해 수동 실행할 수 있습니다.
@@ -31,6 +44,7 @@ SpecForge는 사람이 확인한 PR 리뷰의 오탐과 누락을 모아 리뷰 
 
 ```sh
 python -B -m specforge.workflows check
+python -B -m specforge.benchmark
 python -B -m unittest discover -s tests -v
 ```
 
@@ -46,30 +60,46 @@ python -B -m unittest discover -s tests -v
 
 ```mermaid
 flowchart TD
-    A["PR 생성 또는 새 커밋"] --> B["review · 변경 내역과 지적 기록"]
-    B --> C["triage · 사람 리뷰와 후속 수정 대조"]
-    C --> D["담당자가 판정 확정"]
-    D --> E{"분석 요일 또는 수동 실행 · 표본 충분?"}
-    E -->|부족| F["추가 판정 대기"]
-    E -->|충분| G["같은 PR을 묶어 설정 비율로 분리"]
-    G --> H["개선용 · 반복 오류 확인"]
-    H -->|근거 부족| I["기존 규칙 유지"]
-    H -->|근거 충족| J["improve · 규칙 한 줄 변경"]
-    G --> K["검증용 + 별도 회귀 사례"]
-    K --> L["기존 결과 재사용 또는 재실행"]
-    K --> M["후보 규칙으로 독립 리뷰"]
-    J --> M
-    L --> N{"품질 · P1 · 비용 · 시간 비교"}
-    M --> N
-    N -->|경계값| O["횟수 한도 내 양쪽 재검증"]
-    O --> N
-    N -->|미확정 또는 한도 소진| P["수동 판정 대기"]
-    N -->|미달| I
-    N -->|통과| Q["검증 보고서를 담은 초안 PR"]
-    Q --> R{"최신 커밋 검증과 담당자 승인"}
-    R -->|변경| M
-    R -->|통과 후 병합| S["이력과 회귀 사례 보관 · 사용한 PR 제외"]
+    A["SpecForge 실행"] --> B["PR 생성·갱신"]
+    A --> C["등록된 작업을 수동 선택"]
+    B --> D["파일별 분류 · 코드 / 스킬 / 명세서"]
+    D --> E["대상별 리뷰 → 사람 판정 → PR별 기록"]
+    E --> F{"표본과 반복 오류가 충분한가?"}
+    F -->|아니요| X["기존 버전 유지"]
+    F -->|예| G["개선용과 검증용 PR 분리"]
+    G --> H["개선용 PR로 규칙 한 줄 수정 제안"]
+    H --> I{"검증 PR에서 품질·P1·비용·시간 통과?"}
+    I -->|미달 또는 미확정| X
+    C --> J["개선용 입력으로 기존 스킬·명세 실행"]
+    J --> K{"반복 실패가 충분한가?"}
+    K -->|아니요| X
+    K -->|예| L["실패 사례로 지시문 한 줄 수정 제안"]
+    I -->|통과| M["별도 벤치마크에서 기존·후보 실행"]
+    L --> M
+    M --> N{"대상별 점수와 회귀 기준 통과?"}
+    N -->|아니요| X
+    N -->|예| O["보고서와 초안 PR 생성"]
+    O --> P["최신 커밋 재검증 및 담당자 승인"]
+    P --> Q["사람이 병합 → 결과와 회귀 사례 보관"]
 ```
+
+## 벤치마크 사용법
+
+**현재 성능 측정** — Actions → SpecForge Check → Run workflow에서 기본 브랜치를 선택합니다. `live`는 해제하고 `benchmark`에 아래 이름 하나를 넣습니다. 해당 작업의 로그에 점수와 통과한 사례 ID가 출력됩니다. 로컬에서는 `OPENAI_API_KEY` 환경 변수를 설정하고 `python -B -m specforge.benchmark --live skills/triage/SKILL.md`처럼 실행합니다.
+
+| 입력할 이름 | 측정 대상 | 검증 사례 |
+| --- | --- | --- |
+| `code` | 코드 리뷰어 | [빈 입력 처리와 정상 코드](benchmarks/code/review.json) |
+| `skill` | 스킬 리뷰어 | [출력 형식 충돌과 정상 지시](benchmarks/skill/review.json) |
+| `specification` | 명세 리뷰어 | [나이 제한 충돌과 정상 조건](benchmarks/specification/review.json) |
+| `skills/triage/SKILL.md` | 판정 스킬 자체 | [보류·오탐 분류](benchmarks/skill/triage.json) |
+| `specs/priority.md` | 심각도 명세 자체 | [단일·복수 영향의 우선순위](benchmarks/specification/priority.json) |
+
+**개선안 만들기** — Actions → SpecForge Improve → Run workflow에서 `suite`에 같은 이름을 입력합니다. 리뷰어는 사람이 판정한 PR 표본을 사용합니다. 비워 두면 정기 실행처럼 코드·스킬·명세서 순으로 첫 개선안까지 검사합니다. 작업 경로를 지정한 경우에만 해당 작업의 `training`을 실행해 실패를 수집합니다. 기존·후보에 같은 `cases`를 주고, 작업별 최소 점수·회귀·점수 상승·비용·시간을 모두 검사합니다. 자동 게시 대상은 등록된 한 파일의 규칙 또는 본문 한 줄입니다.
+
+**새 작업 등록** — [판정 스킬 예제](benchmarks/skill/triage.json)처럼 `benchmarks/skill/*.json` 또는 `benchmarks/specification/*.json`에 `subject`, `training`, `cases`를 정의합니다. 대상은 일반 `skills/.../SKILL.md` 또는 `specs/...md` 파일입니다. 사례의 `id`와 `input`은 두 집합에서 중복될 수 없습니다. `expected`의 필드와 값은 일치해야 하고 배열은 길이와 순서까지 비교합니다. 추가 설명 필드는 허용합니다. 개선 스킬, 평가 코드, 정답, 운영 설정은 자동 수정 대상에서 제외됩니다.
+
+실제 모델을 사용하는 측정과 개선에는 호출 비용이 발생합니다. 측정은 사례당 한 번, 변경 비교는 사례당 기존·후보 각각 한 번 호출합니다. 기본 제공 예제는 경로별 동작을 점검하는 소규모 표본입니다. 실제 품질 판단 전에는 독립적인 정상·결함 사례를 추가하세요.
 
 ## 리뷰 판정하기
 
@@ -84,25 +114,25 @@ flowchart TD
 ```
 
 - 원래 지적의 `path`, `line`, `rule`은 그대로 유지합니다. `valid`는 유효, `partial`은 부분 유효, `false`는 오탐, `missed`는 누락입니다. `deferred`와 `uncertain`은 점수에서 제외합니다. 확인한 문제가 전혀 없다면 `labels`는 빈 배열입니다.
-- 검증에서 처음 발견한 지적은 보고서의 `unknown`에 기록합니다. 원래 PR에 전체 판정을 다시 제출하면서 해당 항목을 `missed` 또는 `false`로 추가하고 재실행합니다. 같은 PR은 가장 최근 확정 댓글만 사용합니다.
+- 검증에서 처음 발견한 지적은 보고서의 `unknown`에 기록합니다. 원래 PR에 전체 판정을 다시 제출하면서 해당 항목을 `missed` 또는 `false`로 추가하고 재실행합니다. 혼합 PR도 하나의 댓글로 판정합니다. 파일 경로에 따라 대상별로 나누고 각 대상에서 PR별 최신 판정을 사용합니다.
 - 계속 검증할 사례는 `regression`을 `true`로 설정합니다. 이 PR은 일반 표본 수에 포함하지 않고 검증에만 추가합니다. 회귀 사례도 보관 기한이 지나면 만료됩니다.
 
 ## 스킬과 GitHub Actions
 
 | 워크플로 | 실행과 책임 |
 | --- | --- |
-| [check.yml](.github/workflows/check.yml) | push·PR·수동 실행에서 오프라인 테스트를 수행합니다. 기본 브랜치 수동 실행 시 선택한 경우에만 실제 API를 점검합니다. |
-| [review.yml](.github/workflows/review.yml) | 같은 저장소의 초안이 아닌 PR을 열거나 갱신할 때 [review](skills/review/SKILL.md)가 [규칙 목록](skills/review/rules.md)을 적용합니다. 커밋 SHA, 버전 해시, 모델과 실행 통계, 지적을 기록합니다. |
+| [check.yml](.github/workflows/check.yml) | push·PR·수동 실행에서 오프라인 테스트를 수행합니다. 기본 브랜치 수동 실행에서 선택한 연결 검사 또는 벤치마크에만 API를 호출합니다. |
+| [review.yml](.github/workflows/review.yml) | 같은 저장소의 일반 PR에서 [코드](skills/review/SKILL.md)·[스킬](skills/review-skill/SKILL.md)·[명세](skills/review-specification/SKILL.md)별로 한 번씩 호출합니다. 변경된 대상만 실행하며 벤치마크 파일은 제외합니다. |
 | [feedback.yml](.github/workflows/feedback.yml) | 판정 댓글로 [triage](skills/triage/SKILL.md)를 호출하거나 판정을 저장합니다. GitHub 리뷰 제출·변경·철회 시 승인 재검사를 요청합니다. |
-| [improve.yml](.github/workflows/improve.yml) | 매일 UTC 02시 17분에 설정 요일을 확인합니다. 수동 실행은 요일 제한을 건너뜁니다. [improve](skills/improve/SKILL.md)가 반복 오류가 있는 규칙 한 줄을 제안하고 검증을 통과하면 별도 게시 작업이 초안 PR을 엽니다. |
+| [improve.yml](.github/workflows/improve.yml) | 매일 UTC 02시 17분에 설정 요일을 확인합니다. 수동 실행은 요일 제한을 건너뜁니다. [improve](skills/improve/SKILL.md)가 규칙 또는 작업 지시 한 줄의 수정을 제안하고 검증을 통과하면 별도 게시 작업이 초안 PR을 엽니다. |
 | [verify.yml](.github/workflows/verify.yml) | 기본 브랜치의 설정과 [평가 코드](specforge/core.py)로 PR의 최신 SHA를 검사합니다. 자동 생성 PR의 워크플로가 승인 대기 상태이거나 상태 검사가 누락되면 담당자가 PR에 `/specforge verify`를 남겨 재검사할 수 있습니다. |
-| [archive.yml](.github/workflows/archive.yml) | 리뷰 스킬·규칙 PR 병합 후 변경 전후 SHA, PR 설명, 최종 검증 결과와 회귀 사례를 보관합니다. 보관된 보고서의 일반 표본은 다음 분석에서 제외합니다. |
+| [archive.yml](.github/workflows/archive.yml) | 리뷰어나 등록 작업의 PR 병합 후 변경 전후 SHA, PR 설명, 최종 검증 결과와 회귀 사례를 보관합니다. 보관된 보고서의 일반 표본은 다음 분석에서 제외합니다. |
 
 ## 검증과 승인
 
 - **데이터 분리** — 최근 확정된 고유 PR을 설정 건수만큼 선택합니다. PR 번호 해시로 정렬한 뒤 검증 건수를 반올림하고 양쪽에 최소 한 건씩 배정합니다. 개선 스킬에는 개선용 사례만 전달합니다.
 - **비교 조건** — 당시 두 SHA로 변경 내역을 복원하고 해시를 확인합니다. 기준 스킬·명세·모델 설정이 같으면 첫 비교에서 기존 결과를 재사용합니다. 실제 모델 버전이 달라지면 기준도 다시 실행합니다. 후보에는 기존 지적, 정답, 후속 수정을 전달하지 않습니다.
-- **품질** — 파일·줄·규칙이 일치해야 같은 문제로 집계합니다. 부분 유효는 발견으로 계산합니다. 반복 비교 시 전체 TP·FP·FN으로 Precision, Recall, F1을 구하고 P1 회귀는 한 번이라도 발생한 고유 사례를 셉니다. 근거 부족, 미판정 지적 또는 반복 한도 내 결론이 나지 않으면 게시하지 않습니다.
-- **승인** — 리뷰 규칙·스킬 변경에 다른 파일을 섞을 수 없습니다. 설정·스킬·실행기·워크플로 변경에는 기존 설정의 승인 조건을 적용합니다. PR 작성자, 봇, 중복 승인, 이전 커밋 승인은 제외합니다. 일반 프로젝트 PR에는 이 승인 인원 제한을 적용하지 않습니다.
+- **PR 표본 품질** — 파일·줄·규칙이 일치해야 같은 문제로 집계합니다. 부분 유효는 발견으로 계산합니다. 반복 비교 시 전체 TP·FP·FN으로 Precision, Recall, F1을 구하고 P1 회귀는 한 번이라도 발생한 고유 사례를 셉니다. 근거 부족, 미판정 지적 또는 반복 한도 내 결론이 나지 않으면 게시하지 않습니다.
+- **승인** — 리뷰어 한 종류나 등록된 작업 하나를 변경할 때 다른 대상·정답·정책 파일을 섞을 수 없습니다. 설정·스킬·실행기·워크플로 변경에는 기존 설정의 승인 조건을 적용합니다. PR 작성자, 봇, 중복 승인, 이전 커밋 승인은 제외합니다. 일반 프로젝트 PR에는 이 승인 인원 제한을 적용하지 않습니다.
 
 GitHub API에서 변경 내역을 읽고 기본 브랜치의 실행기만 실행합니다. 일부 토큰과 비밀번호 패턴을 가리지만 모든 민감 정보 제거를 보장하지 않습니다. 리뷰 댓글과 [Actions 아티팩트](https://docs.github.com/en/rest/actions/artifacts)는 저장소 열람자가 볼 수 있습니다. 원본 코드와 리뷰 근거가 비공개여야 한다면 비공개 저장소에서 사용하세요.

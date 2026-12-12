@@ -30,6 +30,7 @@ class PolicyTests(unittest.TestCase):
         self.cfg = core.load()
         self.q = self.cfg["quality"]
         self.batch = self.cfg["batch"]
+        self.cfg["targets"]["code"].update(enabled=True, quality={})
         self.batch.update(min_prs=4, validation_percent=25, min_evidence_prs=2)
         self.q.update(min_f1_gain_pp=5, min_precision_gain_pp=0, min_recall_gain_pp=0,
                       max_cost_growth_percent=20, max_time_growth_percent=20, retry_margin_pp=0,
@@ -147,7 +148,8 @@ class PolicyTests(unittest.TestCase):
     @patch("specforge.workflows.runner", return_value=lambda rec, side, n: result(1, 3) if side else result(1, 2))
     @patch("specforge.workflows.save")
     @patch("specforge.workflows.output")
-    def test_proposal_only_after_pass(self, output, save, runner, ask, records, listing):
+    @patch("specforge.benchmark.run_suite", return_value={"state":"pass"})
+    def test_proposal_only_after_pass(self, suite, output, save, runner, ask, records, listing):
         ask.return_value = (dict(rule="COMMON-01", replacement="COMMON-01 Check empty input.", reason="repeat"), {})
         workflows.improve({}, self.cfg)
         payload = json.loads(base64.b64decode(output.call_args.args[1]))
@@ -157,6 +159,7 @@ class PolicyTests(unittest.TestCase):
         self.q["min_f1_gain_pp"] = 51
         workflows.improve({}, self.cfg)
         output.assert_called_once()
+        suite.assert_called_once()
 
     @patch("specforge.workflows.ask")
     def test_no_multiline_patch(self, ask):
@@ -187,17 +190,18 @@ class PolicyTests(unittest.TestCase):
         event = dict(repository=dict(default_branch="main"))
         version = service.baseline()
         candidate = {**version, core.RULES: "changed"}
-        data = dict(change=dict(rules="changed", reason="confirmed"), report=dict(
-            state="pass", config=core.digest(service.encode(self.cfg)),
+        data = dict(change=dict(content="changed", reason="confirmed"), report=dict(
+            state="pass", target="code", version=core.digest(service.encode(version)),
+            config=core.digest(service.encode(self.cfg)),
             candidate_version=core.digest(service.encode(candidate))))
         def submit():
             os.environ["PROPOSAL"] = base64.b64encode(service.encode(data).encode()).decode()
             workflows.publish(event, self.cfg)
-        data["change"]["rules"] = "not checked"
+        data["change"]["content"] = "not checked"
         with self.assertRaises(ValueError):
             submit()
         api.assert_not_called()
-        data["change"]["rules"] = "changed"
+        data["change"]["content"] = "changed"
         api.side_effect = [dict(commit=dict(sha="main-sha")), dict(sha="file"), {}, {}, {}]
         submit()
         self.assertEqual(api.call_args_list[-2].args[0], "contents/" + core.RULES)

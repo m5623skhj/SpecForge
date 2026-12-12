@@ -9,6 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "skills"
 RULES = "skills/review/rules.md"
 REVIEW = "skills/review/SKILL.md"
+REVIEWERS = {
+    "code": (REVIEW, RULES),
+    "skill": ("skills/review-skill/SKILL.md", "skills/review-skill/rules.md"),
+    "specification": ("skills/review-specification/SKILL.md", "skills/review-specification/rules.md"),
+}
 
 
 def require(condition, message):
@@ -40,7 +45,7 @@ def validate(cfg):
     gain = number(-100, 100)
     schema = {
         "batch": dict(min_prs=number(2, integer=True), validation_percent=number(1, 99, True),
-                      min_evidence_prs=positive, weekdays=unique_list(number(1, 7, True)),
+                      min_evidence_prs=positive, min_failed_cases=positive, weekdays=unique_list(number(1, 7, True)),
                       retention_days=positive, archive_days=positive),
         "model": dict(name=text, max_completion_tokens=positive, max_input_chars=positive,
                       timeout_seconds=positive, input_price=number(0), output_price=number(0)),
@@ -48,9 +53,21 @@ def validate(cfg):
                         min_recall_gain_pp=gain, max_p1_misses=count, max_new_p1_false=count,
                         min_p1_cases=count, max_cost_growth_percent=number(0),
                         max_time_growth_percent=number(0), retry_margin_pp=number(0, 100),
-                        max_runs=positive),
+                        max_runs=positive, min_task_gain_pp=gain),
         "approval": dict(required_reviews=positive, reviewers=unique_list(text)),
     }
+    def target_settings(section):
+        fields = {"enabled", "patterns", "min_benchmark_percent", "max_regressions"}
+        if not isinstance(section, dict) or set(section) - {"quality"} != fields:
+            return False
+        q = section.get("quality", {})
+        return (type(section["enabled"]) is bool and section["patterns"]
+                and unique_list(text)(section["patterns"])
+                and number(0, 100)(section["min_benchmark_percent"])
+                and count(section["max_regressions"]) and isinstance(q, dict)
+                and all(k in schema["quality"] and schema["quality"][k](v) for k, v in q.items()))
+
+    schema["targets"] = {name: target_settings for name in REVIEWERS}
     for parent, rules in [("", schema), *schema.items()]:
         data = cfg[parent] if parent else cfg
         require(isinstance(data, dict), f"Invalid section {parent}")

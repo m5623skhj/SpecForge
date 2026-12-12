@@ -1,0 +1,25 @@
+{
+  "cases": [
+    {
+      "id": "skill-defect",
+      "input": "diff --git a/skills/export/SKILL.md b/skills/export/SKILL.md\n--- a/skills/export/SKILL.md\n+++ b/skills/export/SKILL.md\n@@ -1 +1 @@\n-Output only JSON.\n+Output only JSON. Always prepend a Markdown heading outside the JSON.\n",
+      "expected": {
+        "findings": [
+          {
+            "path": "skills/export/SKILL.md",
+            "line": 1,
+            "rule": "SKILL-001",
+            "severity": "P2"
+          }
+        ]
+      }
+    },
+    {
+      "id": "skill-clean",
+      "input": "diff --git a/skills/export/SKILL.md b/skills/export/SKILL.md\n--- a/skills/export/SKILL.md\n+++ b/skills/export/SKILL.md\n@@ -1 +1 @@\n-Output only JSON.\n+Output only JSON with a title field.\n",
+      "expected": {
+        "findings": []
+      }
+    }
+  ]
+}

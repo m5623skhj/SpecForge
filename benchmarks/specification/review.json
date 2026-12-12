@@ -1,0 +1,25 @@
+{
+  "cases": [
+    {
+      "id": "specification-defect",
+      "input": "diff --git a/specs/access.md b/specs/access.md\n--- a/specs/access.md\n+++ b/specs/access.md\n@@ -1 +1 @@\n-Access is granted at age 18 or older.\n+At age 18 access must be granted and must be denied for the same user.\n",
+      "expected": {
+        "findings": [
+          {
+            "path": "specs/access.md",
+            "line": 1,
+            "rule": "SPEC-001",
+            "severity": "P2"
+          }
+        ]
+      }
+    },
+    {
+      "id": "specification-clean",
+      "input": "diff --git a/specs/access.md b/specs/access.md\n--- a/specs/access.md\n+++ b/specs/access.md\n@@ -1 +1 @@\n-Access is granted at age 18 or older.\n+Grant access at age 18 or older. Deny it below 18.\n",
+      "expected": {
+        "findings": []
+      }
+    }
+  ]
+}

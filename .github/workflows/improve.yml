@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '17 2 * * *'
   workflow_dispatch:
+    inputs:
+      suite:
+        description: "Reviewer name or registered task path. Blank selects reviewers. Model calls are billable."
+        type: string
+        required: false
 permissions: {}
 concurrency: sf-improve
 jobs:

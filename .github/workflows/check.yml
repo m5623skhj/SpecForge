@@ -9,6 +9,10 @@ on:
         description: "Call OpenAI once with a synthetic diff (billable)"
         type: boolean
         default: false
+      benchmark:
+        description: "Optional benchmark name or registered task path (billable per case)"
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
@@ -19,6 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B -m specforge.workflows check
+      - run: python3 -B -m specforge.benchmark
       - run: python3 -B -m unittest discover -s tests -v
   smoke:
     needs: test
@@ -38,3 +43,18 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: python3 -B -m specforge.workflows smoke
+  benchmark:
+    needs: test
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.benchmark != '' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Score the selected suite
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          SUITE: ${{ inputs.benchmark }}
+        run: python3 -B -m specforge.benchmark --live "$SUITE"

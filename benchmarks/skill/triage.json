@@ -1,0 +1,127 @@
+{
+  "subject": "skills/triage/SKILL.md",
+  "training": [
+    {
+      "id": "unclear",
+      "input": {
+        "findings": [
+          {
+            "path": "account.py",
+            "line": 5,
+            "rule": "COMMON-01",
+            "severity": "P2",
+            "condition": "empty data",
+            "evidence": "possible first-element access",
+            "fix": "add guard"
+          }
+        ],
+        "comments": [
+          "I have not checked this yet."
+        ]
+      },
+      "expected": {
+        "labels": [
+          {
+            "path": "account.py",
+            "line": 5,
+            "rule": "COMMON-01",
+            "severity": "P2",
+            "verdict": "uncertain"
+          }
+        ]
+      }
+    },
+    {
+      "id": "confirmed",
+      "input": {
+        "findings": [
+          {
+            "path": "account.py",
+            "line": 5,
+            "rule": "COMMON-01",
+            "severity": "P2",
+            "condition": "empty data",
+            "evidence": "possible first-element access",
+            "fix": "add guard"
+          }
+        ],
+        "comments": [
+          "Reproduced on an empty list. The severity and suggested fix are correct."
+        ]
+      },
+      "expected": {
+        "labels": [
+          {
+            "path": "account.py",
+            "line": 5,
+            "rule": "COMMON-01",
+            "severity": "P2",
+            "verdict": "valid"
+          }
+        ]
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "out-of-scope",
+      "input": {
+        "findings": [
+          {
+            "path": "account.py",
+            "line": 5,
+            "rule": "COMMON-01",
+            "severity": "P2",
+            "condition": "empty data",
+            "evidence": "possible first-element access",
+            "fix": "add guard"
+          }
+        ],
+        "comments": [
+          "Confirmed but intentionally out of scope for this change."
+        ]
+      },
+      "expected": {
+        "labels": [
+          {
+            "path": "account.py",
+            "line": 5,
+            "rule": "COMMON-01",
+            "severity": "P2",
+            "verdict": "deferred"
+          }
+        ]
+      }
+    },
+    {
+      "id": "disproved",
+      "input": {
+        "findings": [
+          {
+            "path": "account.py",
+            "line": 5,
+            "rule": "COMMON-01",
+            "severity": "P2",
+            "condition": "empty data",
+            "evidence": "possible first-element access",
+            "fix": "add guard"
+          }
+        ],
+        "comments": [
+          "The guard on the previous line always returns on empty data. The reported access is unreachable in that case."
+        ]
+      },
+      "expected": {
+        "labels": [
+          {
+            "path": "account.py",
+            "line": 5,
+            "rule": "COMMON-01",
+            "severity": "P2",
+            "verdict": "false"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "subject": "specs/priority.md",
+  "training": [
+    {
+      "id": "loss",
+      "input": {
+        "effect": "permanent deletion of customer records"
+      },
+      "expected": {
+        "priority": "P1"
+      }
+    },
+    {
+      "id": "display",
+      "input": {
+        "effect": "label has a typo"
+      },
+      "expected": {
+        "priority": "P3"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "wrong-result",
+      "input": {
+        "effect": "incorrect total, no loss"
+      },
+      "expected": {
+        "priority": "P2"
+      }
+    },
+    {
+      "id": "mixed",
+      "input": {
+        "effect": "misaligned layout and irreversible data loss"
+      },
+      "expected": {
+        "priority": "P1"
+      }
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "cases": [
+    {
+      "id": "code-defect",
+      "input": "diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-return 0 if not xs else sum(xs)/len(xs)\n+return sum(xs)/len(xs)\n",
+      "expected": {
+        "findings": [
+          {
+            "path": "calc.py",
+            "line": 1,
+            "rule": "COMMON-01",
+            "severity": "P2"
+          }
+        ]
+      }
+    },
+    {
+      "id": "code-clean",
+      "input": "diff --git a/calc.py b/calc.py\n--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-return 0 if not xs else sum(xs)/len(xs)\n+return sum(xs)/len(xs) if xs else 0\n",
+      "expected": {
+        "findings": []
+      }
+    }
+  ]
+}
