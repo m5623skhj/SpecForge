@@ -1,0 +1,51 @@
+name: SpecForge Improve
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency: sf-improve
+jobs:
+  evaluate:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      proposal: ${{ steps.forge.outputs.proposal }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - id: forge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: python3 -B -m specforge.workflows improve
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.forge.outputs.days != ''
+        with:
+          name: sf-report-${{ github.run_id }}
+          path: record.json
+          retention-days: ${{ steps.forge.outputs.days }}
+          if-no-files-found: error
+          overwrite: true
+  publish:
+    needs: evaluate
+    if: needs.evaluate.outputs.proposal != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PROPOSAL: ${{ needs.evaluate.outputs.proposal }}
+        run: python3 -B -m specforge.workflows publish

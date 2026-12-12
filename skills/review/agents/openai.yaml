@@ -1,0 +1,3 @@
+interface:
+  display_name: "SpecForge Review"
+  short_description: "변경된 코드에서 재현 가능한 문제와 적용한 검토 규칙을 기록합니다."

@@ -1,0 +1,32 @@
+# SpecForge 운영 설정. 비밀키는 GitHub Actions Secrets에만 저장합니다.
+[batch]
+min_prs = 100              # 판정 완료된 서로 다른 PR 수 (최소 2)
+validation_percent = 20    # 검증 비율(%). 나머지는 개선용, 양쪽에 최소 1건 배정
+min_evidence_prs = 2       # 같은 규칙에서 오탐·누락·부분 유효가 반복된 PR 수
+weekdays = [1]             # UTC 월요일=1 … 일요일=7. []이면 수동 실행만
+retention_days = 90        # 리뷰와 판정 아티팩트 보관 일수 (저장소 상한 이내)
+archive_days = 90          # 병합 이력과 회귀 사례 보관 일수 (retention_days 이상)
+
+[model]
+name = "gpt-4.1-mini"      # OpenAI Chat Completions JSON 모드 지원 모델
+max_completion_tokens = 4096
+max_input_chars = 120000   # 초과 시 잘라내지 않고 중단
+timeout_seconds = 120
+input_price = 0.40         # 입력/출력 100만 토큰당 추정 단가(USD), 사용 모델에 맞게 조정
+output_price = 1.60
+
+[quality]
+min_f1_gain_pp = 5         # 점수 변화 하한(%p). 0이면 하락 금지
+min_precision_gain_pp = 0
+min_recall_gain_pp = 0
+max_p1_misses = 0          # 기준이 발견했으나 후보가 놓친 P1 최대 건수
+max_new_p1_false = 0       # 새 P1 오탐 최대 건수
+min_p1_cases = 1           # 검증에 필요한 확정 P1 수 (회귀 사례 포함)
+max_cost_growth_percent = 20
+max_time_growth_percent = 20
+retry_margin_pp = 1        # F1 하한과의 차이가 이 값 미만이면 추가 비교. 0이면 끔
+max_runs = 5               # 최초 비교를 포함한 최대 반복 수
+
+[approval]
+required_reviews = 1       # 최신 커밋을 승인해야 하는 서로 다른 담당자 수
+reviewers = []             # GitHub 로그인 목록. []이면 저장소 쓰기 권한자 전체

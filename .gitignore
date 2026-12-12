@@ -1,0 +1,22 @@
+# Local credentials and overrides
+.env
+.env.*
+!.env.example
+.secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+specforge.local.toml
+
+# Generated review data and local logs
+/record.json
+/.specforge/
+*.log
+
+# Local development
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.vs/
