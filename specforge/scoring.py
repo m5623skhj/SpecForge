@@ -1,0 +1,204 @@
+"""Blind semantic matching and deterministic review quality metrics."""
+from collections import Counter
+from .core import digest, metrics, require
+from .service import encode
+
+RATINGS = ("root_cause", "impact", "fix")
+ARM_NAMES = "ABD"
+
+
+def oracle(row, supplement):
+    gold = row["gold"]
+    require(supplement["gold_hash"] == digest(encode(gold)), "Reference changed")
+    defects = supplement["defects"]
+    require(len({d["defect_id"] for d in defects}) == len(defects) == len(gold["findings"]),
+            "Missing or duplicate defect")
+    for d in defects:
+        require(all(isinstance(d[k], str) and d[k].strip() for k in
+                    ("defect_id", "condition", "root_cause", "impact", "expected_fix")),
+                "Incomplete semantic reference")
+        require(isinstance(d["acceptable_alternatives"], list), "Invalid alternatives")
+    require(isinstance(supplement["forbidden_claims"], list) and
+            (defects or supplement["forbidden_claims"]), "Missing clean explanation")
+    return [ref | d for ref, d in zip(gold["findings"], defects)]
+
+
+def blind(row, refs, reviews, forbidden):
+    # Mix findings across arms. Keep the lookup and all rule/line/severity metadata local.
+    lookup = [(arm, j) for arm in ARM_NAMES for j in range(len(reviews[arm]["findings"]))]
+    lookup.sort(key=lambda pair: digest(encode([row["sha256"], pair])))
+    findings = []
+    for i, (arm, j) in enumerate(lookup):
+        item = reviews[arm]["findings"][j]
+        findings.append(dict(id=f"f{i}", **{k: item[k] for k in ("path", "condition", "evidence", "fix")}))
+    fields = ("path", "condition", "root_cause", "impact", "expected_fix", "acceptable_alternatives")
+    refs = [dict(id=f"g{i}", **{k: ref[k] for k in fields}) for i, ref in enumerate(refs)]
+    return dict(diff=row["text"], defects=refs, forbidden_claims=forbidden, findings=findings), lookup
+
+
+def remedy_score(option):
+    """A regression or relaxed requirement vetoes only the offending alternative."""
+    fields = ("corrects", "remaining", "regresses", "changes_contract", "uncertain")
+    require(all(type(option.get(k)) is bool for k in fields), "Invalid remedy facts")
+    if option["changes_contract"] or option["regresses"] or not option["corrects"]:
+        return 0
+    return 1 if option["remaining"] or option["uncertain"] else 2
+
+
+def derive_effects(option):
+    """Count restored obligations, even if another part of the same task still fails."""
+    restored, outstanding = option.get("restored"), option.get("outstanding")
+    require(all(isinstance(group, list) and all(isinstance(x, str) and x.strip() for x in group)
+                for group in (restored, outstanding)), "Missing or invalid obligation evidence")
+    require(type(option.get("uncertain")) is bool, "Invalid uncertainty flag")
+    conflict = bool(set(restored) & set(outstanding)) or not (restored or outstanding)
+    return dict(option, corrects=bool(restored), remaining=bool(outstanding),
+                uncertain=option["uncertain"] or conflict)
+
+
+def from_facts(payload, answer, *, criteria=False):
+    """Convert evidence to scores locally. Keep remedy uncertainty separate from detection."""
+    levels = {"absent": 0, "implied": 1, "explicit": 2}
+    findings = {x["id"]: x for x in payload["findings"]}
+    require(isinstance(answer.get("facts"), list), "Missing facts")
+    decisions = []
+    for fact in answer["facts"]:
+        key, match = fact["id"], fact["defect"]
+        require(key in findings and isinstance(match, str), "Invalid finding identity")
+        require(fact["cause"] in levels and fact["effect"] in levels, "Invalid support level")
+        cause, impact = levels[fact["cause"]], levels[fact["effect"]]
+        options = fact["options"]
+        require(isinstance(options, list), "Missing remedy alternatives")
+        matched = match.startswith("g")
+        require(matched == bool(options) and (matched or not (cause or impact)), "Contradictory facts")
+        scores, flags = [], set()
+        if criteria:
+            options = [derive_effects(opt) for opt in options]
+        for opt in options:
+            require(isinstance(opt["text"], str) and opt["text"].strip()
+                    and opt["text"] in findings[key]["fix"], "Ungrounded remedy")
+            require(isinstance(opt["why"], str) and opt["why"].strip(), "Missing remedy reason")
+            scores.append(remedy_score(opt))
+            flags.update(k for k in ("changes_contract", "regresses", "uncertain") if opt[k])
+        if matched and not (cause or impact):
+            match, scores = "uncertain", []
+        if len(set(scores)) > 1:
+            flags.add("mixed")
+        fix = 1 if "mixed" in flags else next(iter(scores), 0)
+        decisions.append(dict(id=key, match=match, root_cause=cause, impact=impact, fix=fix,
+                              evidence=fact["quote"], reason=fact["why"], remedy_flags=sorted(flags),
+                              alternatives=[dict(o, score=s) for o, s in zip(options, scores)]))
+    result = {"decisions": decisions}
+    validate_answer(payload, result)
+    return result
+
+
+def validate_answer(payload, answer):
+    items = {x["id"]: x for x in payload["findings"]}
+    refs = {x["id"]: x for x in payload["defects"]}
+    out = {}
+    require(isinstance(answer.get("decisions"), list), "Missing decisions")
+    for d in answer["decisions"]:
+        k, match = d["id"], d["match"]
+        require(k in items and k not in out, "Unexpected or duplicate decision")
+        item = items[k]
+        require(match in ("false", "new", "uncertain") or
+                (match in refs and refs[match]["path"] == item["path"]), "Invalid defect identity")
+        require(all(type(d[r]) is int and 0 <= d[r] <= 2 for r in RATINGS), "Invalid rating")
+        require(match in refs or not any(d[r] for r in RATINGS), "Unmatched credit")
+        require(match not in refs or d["root_cause"] or d["impact"], "Unsupported match")
+        quote = d["evidence"]
+        require(isinstance(quote, str) and quote.strip() and
+                any(quote in item[t] for t in ("condition", "evidence", "fix")), "Ungrounded evidence")
+        require(isinstance(d["reason"], str) and d["reason"].strip(), "Missing judge reason")
+        out[k] = d
+    require(out.keys() == items.keys(), "Incomplete decisions")
+    return out
+
+
+def located(x, ref):
+    return x["path"] == ref["path"] and ref["line_start"] <= x["line"] <= ref["line_end"]
+
+
+def score(refs, findings, decisions, weights):
+    require(len(findings) == len(decisions), "Incomplete review")
+    points, flags, used = {}, set(), set()
+    for i, (x, d) in enumerate(zip(findings, decisions)):
+        match = d["match"]
+        flags.update("remedy_" + f for f in d.get("remedy_flags", []))
+        candidates = [j for j, r in enumerate(refs) if located(x, r) and x["rule"] == r["rule"]]
+        if match in ("new", "uncertain"):
+            flags.add(match)
+        if len(candidates) > 1 or (candidates or match.startswith("g")) and [f"g{j}" for j in candidates] != [match]:
+            flags.add("identity_conflict")
+        if not match.startswith("g"):
+            continue
+        ref = refs[int(match[1:])]
+        identity = ref["defect_id"]
+        scores = {name: weights[name] * d[name] / 2 for name in RATINGS}
+        scores.update(detection=weights["detection"], severity=weights["severity"] * (ref["severity"] == x["severity"]),
+                      location=weights["location"] * located(x, ref), rule=weights["rule"] * (ref["rule"] == x["rule"]))
+        total = sum(scores.values())
+        if identity in points:
+            flags.add("duplicate")
+            if points[identity]["total"] >= total:
+                continue
+            used.remove(points[identity]["index"])
+        points[identity] = dict(index=i, total=total, scores=scores)
+        used.add(i)
+    p1 = {r["defect_id"] for r in refs if r["severity"] == "P1"}
+    if p1 - points.keys():
+        flags.add("p1_missed")
+    false_p1 = [encode([x["path"], x["line"], x["rule"], x["condition"]])
+                for i, x in enumerate(findings) if i not in used and x["severity"] == "P1"]
+    if false_p1:
+        flags.add("p1_false")
+    return dict(tp=len(used), fp=len(findings)-len(used), fn=len(refs)-len(used),
+                fix_units=sum(decisions[i]["fix"] for i in used),
+                fix_pending=sum(bool(decisions[i].get("remedy_flags")) for i in used),
+                clean=int(not refs), noisy=int(not refs and bool(findings)), points=points,
+                p1=sorted(p1), missed=sorted(p1 - points.keys()), false_p1=false_p1, flags=sorted(flags))
+
+
+def summarize(cases, arm):
+    totals = Counter()
+    for case in cases:
+        s = case["scores"][arm]
+        totals.update({k: s[k] for k in ("tp", "fp", "fn", "clean", "noisy", "fix_units", "fix_pending")})
+        totals.update(runs=1, cost=s["cost"], seconds=s["seconds"], p1_missed=len(s["missed"]),
+                      points=sum(v["total"] for v in s["points"].values()))
+    n = totals["tp"] + totals["fn"]
+    return dict(totals, **metrics(totals), quality=totals["points"]/n if n else None,
+                remedy_percent=50*totals["fix_units"]/totals["tp"] if totals["tp"] else None,
+                clean_fp=100*totals["noisy"]/totals["clean"] if totals["clean"] else None)
+
+
+def compare(cases, policy, quality):
+    table = {a: summarize(cases, a) for a in ARM_NAMES}
+    b, d = table["B"], table["D"]
+    pending = [c["id"] for c in cases if c["pending"]]
+    misses = new_false = critical = 0
+    for case in cases:
+        old, new = (case["scores"][a] for a in "BD")
+        critical += len(old["p1"])
+        misses += len(set(new["missed"])-set(old["missed"]))
+        new_false += sum((Counter(new["false_p1"])-Counter(old["false_p1"])).values())
+    manual = []
+    if len(pending) > policy["max_unresolved_cases"]:
+        manual.append("pending")
+    if critical < quality["min_p1_cases"] or b["quality"] is None or b["clean_fp"] is None:
+        manual.append("insufficient_coverage")
+    failures = [k for k in ("precision", "recall", "f1") if d[k]-b[k]+1e-9 < quality[f"min_{k}_gain_pp"]]
+    for k in ("cost", "time"):
+        if d[k] > b[k]*(1+quality[f"max_{k}_growth_percent"]/100)+1e-12:
+            failures.append(k)
+    if b["quality"] is not None and d["quality"]-b["quality"] < policy["min_quality_gain_points"]:
+        failures.append("quality")
+    if b["clean_fp"] is not None and d["clean_fp"]-b["clean_fp"] > policy["max_clean_false_positive_growth_pp"]:
+        failures.append("clean_fp")
+    if misses > quality["max_p1_misses"]:
+        failures.append("p1_misses")
+    if new_false > quality["max_new_p1_false"]:
+        failures.append("new_p1_false")
+    return dict(summary=table, pending=pending, regressions=misses, new_p1_false=new_false,
+                failed=failures, manual=manual, state="manual" if manual else "fail" if failures else "pass")

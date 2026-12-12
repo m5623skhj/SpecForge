@@ -33,6 +33,39 @@ min_task_gain_pp = 1       # 일반 작업 스킬·명세의 벤치마크 점수
 required_reviews = 1       # 최신 커밋을 승인해야 하는 서로 다른 담당자 수
 reviewers = []             # GitHub 로그인 목록. []이면 저장소 쓰기 권한자 전체
 
+# 비공개 로컬 실험용. 한도는 같은 실행 기록에서 재개한 호출을 포함합니다.
+[experiment]
+max_calls = 111
+max_usd = 1.00
+max_completion_tokens = 1024
+
+# 저장된 리뷰의 의미 기반 재채점. 원본 실험과 별도로 사전 검증과 채점 비용을 합산합니다.
+[scoring]
+random_audit_percent = 10
+
+[scoring.weights]
+detection = 35
+root_cause = 20
+impact = 15
+fix = 15
+severity = 5
+location = 5
+rule = 5
+
+[scoring.judge]
+model = "gpt-6.1-terra"
+reasoning_effort = "medium"
+input_price = 1.0
+output_price = 5.0
+max_completion_tokens = 6144
+max_calls = 25
+max_usd = 1.00
+
+[scoring.quality]
+min_quality_gain_points = 3
+max_clean_false_positive_growth_pp = 0
+max_unresolved_cases = 0
+
 # 대상별 리뷰어. 경로는 저장소 루트 기준이며 *는 하위 경로도 포함합니다.
 # skill → specification → code 순서로 분류합니다. 비활성 대상은 다른 대상에 넘기지 않습니다.
 # 각 대상의 quality 테이블에 [quality]의 키를 추가하면 해당 대상만 덮어씁니다.

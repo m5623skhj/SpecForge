@@ -119,11 +119,12 @@ def ask(instructions, payload, model):
     require(key, "OPENAI_API_KEY is missing. Configure the GitHub Actions repository secret.")
     body = encode(clean(payload))
     require(len(instructions) + len(body) <= model["max_input_chars"], "Input exceeds model.max_input_chars")
+    options = {"reasoning_effort": model["reasoning_effort"]} if "reasoning_effort" in model else {}
     request = urllib.request.Request(
         "https://api.openai.com/v1/chat/completions",
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
         data=encode(dict(model=model["name"], store=False, max_completion_tokens=model["max_completion_tokens"],
-                         response_format={"type": "json_object"},
+                         response_format={"type": "json_object"}, **options,
                          messages=[dict(role="system", content=instructions),
                                    dict(role="user", content=body)])).encode())
     start = time.monotonic()
@@ -140,8 +141,11 @@ def ask(instructions, payload, model):
     usage = data["usage"]
     cost = (usage["prompt_tokens"] * model["input_price"] +
             usage["completion_tokens"] * model["output_price"]) / 1_000_000
-    return clean(json.loads(result["message"]["content"])), dict(
-        seconds=elapsed, cost=cost, model=data["model"], tokens=usage["total_tokens"])
+    stats = dict(seconds=elapsed, cost=cost, model=data["model"], tokens=usage["total_tokens"])
+    if options:
+        stats.update(input=usage["prompt_tokens"], output=usage["completion_tokens"],
+                     reasoning=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0))
+    return clean(json.loads(result["message"]["content"])), stats
 
 
 def skill(name):

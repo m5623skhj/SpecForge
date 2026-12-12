@@ -91,13 +91,14 @@ def feedback(event, cfg):
     save(dict(samples=samples), cfg["batch"]["retention_days"])
 
 
-def propose(version, training, batch, model):
+def propose(version, training, batch, model, *, request=None):
     catalog = REVIEWERS[target_of(version)][1]
     rules = eligible(training, batch)
     if not rules:
         return None
     cases = [dict(pr=r["pr"], labels=r["labels"], findings=r["original"]["findings"]) for r in training]
-    change, _ = ask(skill("improve"), dict(rules=version[catalog], eligible=rules, cases=cases), model)
+    request = request or ask
+    change, _ = request(skill("improve"), dict(rules=version[catalog], eligible=rules, cases=cases), model)
     rule = change["rule"]
     if rule is None:
         return None

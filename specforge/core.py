@@ -43,6 +43,12 @@ def validate(cfg):
     positive = number(1, integer=True)
     count = number(0, integer=True)
     gain = number(-100, 100)
+    def fields(checks):
+        return lambda d: (isinstance(d, dict) and d.keys() == checks.keys()
+                          and all(check(d[k]) for k, check in checks.items()))
+
+    weights = dict.fromkeys(("detection", "root_cause", "impact", "fix", "severity", "location", "rule"),
+                            number(0, 100))
     schema = {
         "batch": dict(min_prs=number(2, integer=True), validation_percent=number(1, 99, True),
                       min_evidence_prs=positive, min_failed_cases=positive, weekdays=unique_list(number(1, 7, True)),
@@ -55,6 +61,15 @@ def validate(cfg):
                         max_time_growth_percent=number(0), retry_margin_pp=number(0, 100),
                         max_runs=positive, min_task_gain_pp=gain),
         "approval": dict(required_reviews=positive, reviewers=unique_list(text)),
+        "experiment": dict(max_calls=positive, max_usd=number(0), max_completion_tokens=positive),
+        "scoring": dict(random_audit_percent=number(0, 100), weights=fields(weights),
+                        judge=fields(dict(model=text, max_calls=positive, max_usd=number(0),
+                                          max_completion_tokens=positive, input_price=number(0),
+                                          output_price=number(0), reasoning_effort=lambda x: x in
+                                          ("none", "low", "medium", "high", "xhigh", "max"))),
+                        quality=fields(dict(min_quality_gain_points=gain,
+                                            max_clean_false_positive_growth_pp=gain,
+                                            max_unresolved_cases=count))),
     }
     def target_settings(section):
         fields = {"enabled", "patterns", "min_benchmark_percent", "max_regressions"}
@@ -76,6 +91,7 @@ def validate(cfg):
             for k, check in rules.items():
                 require(check(data[k]), f"Invalid {parent}.{k}")
     users = [u.lower() for u in cfg["approval"]["reviewers"]]
+    require(math.isclose(sum(cfg["scoring"]["weights"].values()), 100), "Scoring weights must sum to 100")
     require(len(set(users)) == len(users), "Duplicate reviewers")
     require(not users or len(users) >= cfg["approval"]["required_reviews"], "Too few reviewers")
     batch = cfg["batch"]
