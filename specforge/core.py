@@ -62,6 +62,15 @@ def validate(cfg):
                         max_runs=positive, min_task_gain_pp=gain),
         "approval": dict(required_reviews=positive, reviewers=unique_list(text)),
         "experiment": dict(max_calls=positive, max_usd=number(0), max_completion_tokens=positive),
+        "improvement": dict(max_candidates=number(1, 3, True), max_iterations=positive,
+                            min_evidence_groups=number(2, integer=True),
+                            validation_percent=number(1, 99, True), holdout_percent=number(1, 99, True),
+                            min_target_error_reduction_percent=number(0, 100), max_regressions=count,
+                            stop_after_no_progress=positive, max_calls=positive, max_usd=number(0),
+                            replication=fields(dict(initial_runs=number(2, integer=True), max_runs=positive,
+                                                    min_groups=positive, min_gain_pp=number(0, 100),
+                                                    max_rechecks=count, max_calls=positive, max_usd=number(0),
+                                                    workers=number(1, 16, True)))),
         "scoring": dict(random_audit_percent=number(0, 100), weights=fields(weights),
                         judge=fields(dict(model=text, max_calls=positive, max_usd=number(0),
                                           max_completion_tokens=positive, input_price=number(0),
@@ -69,6 +78,9 @@ def validate(cfg):
                                           ("none", "low", "medium", "high", "xhigh", "max"))),
                         quality=fields(dict(min_quality_gain_points=gain,
                                             max_clean_false_positive_growth_pp=gain,
+                                            min_remedy_percent=number(0, 100),
+                                            max_remedy_drop_pp=number(0, 100),
+                                            max_recall_review_drop_pp=number(0, 100),
                                             max_unresolved_cases=count))),
     }
     def target_settings(section):
@@ -91,6 +103,11 @@ def validate(cfg):
             for k, check in rules.items():
                 require(check(data[k]), f"Invalid {parent}.{k}")
     users = [u.lower() for u in cfg["approval"]["reviewers"]]
+    improvement = cfg["improvement"]
+    repeated = improvement["replication"]
+    require(repeated["initial_runs"] <= repeated["max_runs"], "Invalid replication run range")
+    require(improvement["validation_percent"] + improvement["holdout_percent"] < 100,
+            "Improvement needs a training split")
     require(math.isclose(sum(cfg["scoring"]["weights"].values()), 100), "Scoring weights must sum to 100")
     require(len(set(users)) == len(users), "Duplicate reviewers")
     require(not users or len(users) >= cfg["approval"]["required_reviews"], "Too few reviewers")

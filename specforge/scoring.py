@@ -7,6 +7,13 @@ RATINGS = ("root_cause", "impact", "fix")
 ARM_NAMES = "ABD"
 
 
+def measurement_config(cfg):
+    # New decision thresholds must not invalidate prior evidence or human judgments.
+    post_evaluation = {"min_remedy_percent", "max_remedy_drop_pp", "max_recall_review_drop_pp"}
+    quality = {k: v for k, v in cfg["scoring"]["quality"].items() if k not in post_evaluation}
+    return cfg | {"scoring": cfg["scoring"] | {"quality": quality}}
+
+
 def oracle(row, supplement):
     gold = row["gold"]
     require(supplement["gold_hash"] == digest(encode(gold)), "Reference changed")
@@ -25,7 +32,7 @@ def oracle(row, supplement):
 
 def blind(row, refs, reviews, forbidden):
     # Mix findings across arms. Keep the lookup and all rule/line/severity metadata local.
-    lookup = [(arm, j) for arm in ARM_NAMES for j in range(len(reviews[arm]["findings"]))]
+    lookup = [(arm, j) for arm in reviews for j in range(len(reviews[arm]["findings"]))]
     lookup.sort(key=lambda pair: digest(encode([row["sha256"], pair])))
     findings = []
     for i, (arm, j) in enumerate(lookup):
@@ -173,13 +180,36 @@ def summarize(cases, arm):
                 clean_fp=100*totals["noisy"]/totals["clean"] if totals["clean"] else None)
 
 
-def compare(cases, policy, quality):
-    table = {a: summarize(cases, a) for a in ARM_NAMES}
-    b, d = table["B"], table["D"]
+def remedy_guard(cases, baseline, candidate, table, policy):
+    """Protect every objective, including alternatives and duplicate findings outside the best match."""
+    before, after = (table[arm]["remedy_percent"] for arm in (baseline, candidate))
+    failures, manual, affected = [], [], {}
+    for flag in ("changes_contract", "regresses", "uncertain", "mixed"):
+        ids = sorted({case["id"] for case in cases
+                      if "remedy_" + flag in case["scores"][candidate]["flags"]})
+        if ids:
+            affected[flag] = ids
+            destination = failures if flag in ("changes_contract", "regresses") else manual
+            destination.append("remedy_" + flag)
+    if after is None:
+        if table[candidate]["fn"]:
+            failures.append("no_remedy")
+    else:
+        if after == 0 or after + 1e-9 < policy["min_remedy_percent"]:
+            failures.append("remedy_floor")
+        if before is not None and before - after > policy["max_remedy_drop_pp"] + 1e-9:
+            failures.append("remedy_drop")
+    unsafe = bool({"changes_contract", "regresses"}.intersection(affected))
+    return dict(before=before, after=after, affected=affected, unsafe=unsafe, failed=failures, manual=manual)
+
+
+def compare(cases, policy, quality, *, baseline="B", candidate="D", arms=ARM_NAMES):
+    table = {a: summarize(cases, a) for a in arms}
+    b, d = table[baseline], table[candidate]
     pending = [c["id"] for c in cases if c["pending"]]
     misses = new_false = critical = 0
     for case in cases:
-        old, new = (case["scores"][a] for a in "BD")
+        old, new = (case["scores"][a] for a in (baseline, candidate))
         critical += len(old["p1"])
         misses += len(set(new["missed"])-set(old["missed"]))
         new_false += sum((Counter(new["false_p1"])-Counter(old["false_p1"])).values())
@@ -200,5 +230,11 @@ def compare(cases, policy, quality):
         failures.append("p1_misses")
     if new_false > quality["max_new_p1_false"]:
         failures.append("new_p1_false")
+    remedies = remedy_guard(cases, baseline, candidate, table, policy)
+    failures.extend(remedies["failed"])
+    manual.extend(remedies["manual"])
+    state = "manual" if manual else "fail" if failures else "pass"
+    if remedies["unsafe"]:
+        state = "fail"
     return dict(summary=table, pending=pending, regressions=misses, new_p1_false=new_false,
-                failed=failures, manual=manual, state="manual" if manual else "fail" if failures else "pass")
+                failed=failures, manual=manual, remedies=remedies, state=state)

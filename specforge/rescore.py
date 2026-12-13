@@ -70,7 +70,7 @@ def prepare(root, cfg):
     supplement = read(root / "oracle.json")
     require(set(supplement) == {r["id"] for r in rows}, "Oracle coverage mismatch")
     frozen = read(root / "frozen.json")
-    base = {k: v for k, v in cfg.items() if k != "scoring"}
+    base = {k: v for k, v in cfg.items() if k not in ("scoring", "improvement")}
     require(digest(encode([frozen["versions"], rows, base])) == frozen["digest"], "Original trial changed")
     model = cfg["model"] | {"max_completion_tokens": min(cfg["experiment"]["max_completion_tokens"],
                                                        cfg["model"]["max_completion_tokens"])}
@@ -135,7 +135,8 @@ def run(root, cfg, live=False, human=None, controls_only=False):
     limit = dict(max_calls=judge["max_calls"], max_usd=judge["max_usd"])
     budget = exp.Budget(directory / "ledger", limit)
     instructions = service.skill("review-facts")
-    stamp = digest(encode([cases, instructions, cfg, control(), remedy_control()]))
+    settings = {k: v for k, v in cfg.items() if k != "improvement"}
+    stamp = digest(encode([cases, instructions, scoring.measurement_config(settings), control(), remedy_control()]))
     requests = {"control": control(), "remedy-control": remedy_control(),
                 **{c["id"]: c["payload"] for c in cases if c["lookup"]}}
     require(len(requests) <= limit["max_calls"], "Not enough calls for a full comparison")

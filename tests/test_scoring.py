@@ -199,6 +199,21 @@ class ScoringTests(unittest.TestCase):
             c["scores"]["B"], c["scores"]["D"] = c["scores"]["D"], c["scores"]["B"]
         self.assertEqual(compare()["state"], "pass")
 
+    def test_duplicate_dangerous_alternative_is_not_hidden_by_best_match(self):
+        refs = [self.refs[0]]
+        winner = verdict(0, "g0")
+        unsafe = dict(verdict(1, "g0", 0), remedy_flags=["changes_contract", "regresses"])
+        def score(labels):
+            return dict(scoring.score(refs, [item("R")] * len(labels), labels, self.weights),
+                        seconds=1, cost=1)
+        previous, new = score([winner]), score([winner, unsafe])
+        self.assertEqual(new["fix_units"], 2)
+        cases = [dict(id="risk", scores=dict(B=previous, D=new), pending=True)]
+        report = scoring.compare(cases, self.policy["quality"], self.cfg["quality"], arms="BD")
+        self.assertEqual(report["state"], "fail")
+        self.assertTrue({"remedy_changes_contract", "remedy_regresses"} <= set(report["failed"]))
+        self.assertEqual(report["remedies"]["affected"]["changes_contract"], ["risk"])
+
     @patch("specforge.rescore.prepare")
     @patch("specforge.service.ask")
     def test_bad_judge_cannot_start_rescoring(self, ask, prepare):

@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import re
+import threading
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -36,13 +37,13 @@ def write(path, data):
     tmp.replace(path)
 
 
-def dataset(root):
+def dataset(root, splits=SPLITS):
     groups, ids, hashes = {}, set(), set()
     rows = []
     for meta in read(root / "manifest.json"):
         cid, stage, target = meta["id"], meta["split"], meta["target"]
         require(re.fullmatch(r"[A-Za-z0-9_-]+", cid) and cid not in ids, "Duplicate/invalid ID")
-        require(target in REVIEWERS and stage in SPLITS, "Unknown target or split")
+        require(target in REVIEWERS and stage in splits, "Unknown target or split")
         require(groups.setdefault(meta["group"], stage) == stage, "Source group leaks across splits")
         text = (root / "inputs" / stage / f"{cid}.diff").read_text(encoding="utf-8")
         require(digest(text) == meta["sha256"] and digest(text) not in hashes, "Changed or duplicate input")
@@ -62,7 +63,7 @@ def dataset(root):
         ids.add(cid)
         hashes.add(digest(text))
     for target in REVIEWERS:
-        for stage in SPLITS:
+        for stage in splits:
             subset = [r for r in rows if r["target"] == target and r["split"] == stage]
             require({bool(r["gold"]["findings"]) for r in subset} == {True, False},
                     f"Missing clean/defective cases for {target}/{stage}")
@@ -123,30 +124,43 @@ class Budget:
     def __init__(self, directory, limits):
         self.directory = directory
         self.limits = limits
+        self.lock = threading.Lock()
         self.directory.mkdir(parents=True, exist_ok=True)
+        self.costs = None
 
     def usage(self):
-        entries = [read(p) for p in self.directory.glob("*.json")]
-        return len(entries), sum(x["cost"] for x in entries)
+        with self.lock:
+            self._load_costs()
+            return len(self.costs), sum(self.costs.values())
+
+    def _load_costs(self):
+        # The outer run.lock excludes other writers. Load existing reservations once per run.
+        if self.costs is None:
+            self.costs = {p: read(p)["cost"] for p in self.directory.glob("*.json")}
 
     def call(self, name, instructions, payload, model):
         file = self.directory / f"{name}.json"
         fingerprint = digest(service.encode([instructions, payload, model]))
-        if file.exists():
-            record = read(file)
-            require(record["fingerprint"] == fingerprint, "Frozen request changed; refusing to mix runs")
-            require("answer" in record, f"Unfinished request {name}. Inspect ledger before proceeding.")
-            return record["answer"], record["stats"]
-        count, cost = self.usage()
         # One token per UTF-8 byte plus room for message framing, no caching discount.
         size = len(instructions.encode()) + len(service.encode(service.clean(payload)).encode()) + 128
         reserve = (size * model["input_price"] + model["max_completion_tokens"] * model["output_price"]) / 1e6
-        require(count < self.limits["max_calls"] and cost + reserve <= self.limits["max_usd"],
-                "Experiment call or estimated cost limit reached")
-        with file.open("x", encoding="utf-8") as stream:
-            json.dump(dict(fingerprint=fingerprint, cost=reserve), stream)
+        with self.lock:
+            if file.exists():
+                record = read(file)
+                require(record["fingerprint"] == fingerprint, "Frozen request changed; refusing to mix runs")
+                require("answer" in record, f"Unfinished request {name}. Inspect ledger before proceeding.")
+                return record["answer"], record["stats"]
+            self._load_costs()
+            count, cost = len(self.costs), sum(self.costs.values())
+            require(count < self.limits["max_calls"] and cost + reserve <= self.limits["max_usd"],
+                    "Experiment call or estimated cost limit reached")
+            with file.open("x", encoding="utf-8") as stream:
+                json.dump(dict(fingerprint=fingerprint, cost=reserve), stream)
+            self.costs[file] = reserve
         answer, stats = service.ask(instructions, payload, model)
-        write(file, dict(fingerprint=fingerprint, cost=stats["cost"], answer=answer, stats=stats))
+        with self.lock:
+            write(file, dict(fingerprint=fingerprint, cost=stats["cost"], answer=answer, stats=stats))
+            self.costs[file] = stats["cost"]
         return answer, stats
 
 
@@ -205,7 +219,8 @@ def run(root, cfg, rows):
         changes[target] = change
         print(target, "candidate" if change else "unchanged", budget.usage(), flush=True)
     # Post-hoc judging has its own fingerprint and never changes the original reviews.
-    freeze = digest(service.encode([versions, rows, {k: v for k, v in cfg.items() if k != "scoring"}]))
+    freeze = digest(service.encode([versions, rows, {k: v for k, v in cfg.items()
+                                                   if k not in ("scoring", "improvement")}]))
     frozen = root / "frozen.json"
     if frozen.exists():
         require(read(frozen)["digest"] == freeze, "Frozen data or revisions changed")

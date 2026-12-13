@@ -65,6 +65,33 @@ max_usd = 1.00
 min_quality_gain_points = 3
 max_clean_false_positive_growth_pp = 0
 max_unresolved_cases = 0
+min_remedy_percent = 50          # 적중한 결함의 평균 해결책 점수 하한(부분 해결 수준)
+max_remedy_drop_pp = 0           # 기준 대비 해결책 평균 점수 하락 허용 폭
+max_recall_review_drop_pp = 5    # 반복 검증에서 일시적 재현율 하락을 수동 검토할 최대 폭. 0이면 비활성
+
+# 로컬 개선 실험. 선택한 채점 모델과 단가를 원인 분석·후보 생성에도 사용합니다.
+[improvement]
+max_candidates = 3
+max_iterations = 3
+min_evidence_groups = 3
+validation_percent = 20
+holdout_percent = 20
+min_target_error_reduction_percent = 20
+max_regressions = 0
+stop_after_no_progress = 2
+max_calls = 300
+max_usd = 1.40
+
+# 별도 데이터로 수행하는 반복 검증. 이전 실험 한도와 분리합니다.
+[improvement.replication]
+initial_runs = 3
+max_runs = 5
+min_groups = 3
+min_gain_pp = 5
+max_rechecks = 1
+max_calls = 1200
+max_usd = 3.00
+workers = 8
 
 # 대상별 리뷰어. 경로는 저장소 루트 기준이며 *는 하위 경로도 포함합니다.
 # skill → specification → code 순서로 분류합니다. 비활성 대상은 다른 대상에 넘기지 않습니다.
