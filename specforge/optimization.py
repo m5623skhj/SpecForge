@@ -34,6 +34,8 @@ def parallel(items, fn):
 
 
 class Trial:
+    legacy = False
+
     def __init__(self, root, cfg):
         self.root = root
         self.cfg = cfg
@@ -52,12 +54,20 @@ class Trial:
                 and self.model["output_price"] >= 1.6 and self.judge["name"] == "gpt-6.1-terra"
                 and self.judge["input_price"] >= 1 and self.judge["output_price"] >= 5, "Verify model pricing")
         self.budget = exp.Budget(root / "ledger", self.policy)
-        self.prompt = service.skill("review-facts")
+        self.prompt = service.fact_prompt()
         self.snapshot = None
         # Separate verification limits do not invalidate an already frozen discovery run.
         discovery = cfg | {"improvement": {k: v for k, v in self.policy.items() if k != "replication"}}
-        self.stamp = fingerprint([self.rows, self.oracle, self.versions, self.prompt,
-                                  scoring.measurement_config(discovery)])
+        def stamp(prompt):
+            return fingerprint([self.rows, self.oracle, self.versions, prompt,
+                                scoring.measurement_config(discovery)])
+        # Only an exact historical fingerprint may select the original judge rubric.
+        frozen = root / "dataset.json"
+        legacy = service.skill("review-facts")
+        self.legacy = frozen.exists() and read(frozen)["digest"] == stamp(legacy)
+        if self.legacy:
+            self.prompt = legacy
+        self.stamp = stamp(self.prompt)
 
     def freeze(self, name, value):
         path = self.root / name
@@ -66,11 +76,11 @@ class Trial:
         else:
             write(path, value)
 
-    def reviewer(self, row, version, run=None):
+    def reviewer(self, row, version, run=None, *, keep_incomplete=False):
         name = fingerprint([version, row["sha256"]])[:24]
         if run is not None:
             name = f"run-{run}-{name}"
-        return exp.review_one(row, name, version, self.model, self.budget)
+        return exp.review_one(row, name, version, self.model, self.budget, keep_incomplete=keep_incomplete)
 
     def evaluate(self, row, versions, *, run=None, adjudicate=None):
         # Deduplicate equal reviewers and keep all arm identities out of the judge input.
@@ -81,6 +91,15 @@ class Trial:
             if key not in unique:
                 unique[key] = self.reviewer(row, version, run)
             ids[arm] = key
+        result = self.evaluate_reviews(row, unique, ids, run, adjudicate)
+        if self.legacy:
+            # Preserve the frozen response schema. scored_cases derives risks from the decisions.
+            for arm in result["arms"].values():
+                arm["score"].pop("risks", None)
+        return result
+
+    def evaluate_reviews(self, row, unique, ids, run, adjudicate):
+        """Grade saved and fresh responses together without disclosing their origin."""
         snapshots = {v["model"] for v in unique.values()}
         require(len(snapshots) == 1 and (not self.snapshot or self.snapshot in snapshots),
                 "Mixed review snapshots")
@@ -106,12 +125,17 @@ class Trial:
             findings = review["findings"]
             labels = [decisions.get((key, i), dict(match="uncertain", reason="Unvalidated evidence"))
                       for i in range(len(findings))]
+            for i in review.get("missing_fix", []):
+                labels[i] = dict(labels[i], fix=0)
             score = scoring.score(refs, findings, labels, self.cfg["scoring"]["weights"])
+            if review.get("missing_fix"):
+                score["flags"].append("invalid")
             try:
                 validate_findings(findings, dict(sections(row["text"])),
                                   self.versions[row["target"]][REVIEWERS[row["target"]][1]])
             except ValueError:
-                score["flags"].append("invalid")
+                if "invalid" not in score["flags"]:
+                    score["flags"].append("invalid")
             score.update(cost=review["cost"], seconds=review["seconds"])
             results[key] = dict(score=score, decisions=labels, review=review)
         return dict(id=cid, arms={a: results[k] for a, k in ids.items()})
@@ -492,7 +516,12 @@ def scored_cases(results, arms):
     cases = []
     for row in results:
         scores = {a: row["arms"][a]["score"] for a in arms}
-        cases.append(dict(id=row["id"], scores=scores,
+        for arm, score in scores.items():
+            entry = row["arms"][arm]
+            if "risks" not in score and "decisions" in entry and "review" in entry:
+                risks = scoring.remedy_risks(entry["review"]["findings"], entry["decisions"], score["p1"])
+                scores[arm] = dict(score, risks=risks)
+        cases.append(dict(id=row["id"], run=row.get("run"), scores=scores,
                           pending=any(s["flags"] for s in scores.values())))
     return cases
 

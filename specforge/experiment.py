@@ -7,7 +7,7 @@ import threading
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from . import service, workflows
+from . import scoring, service, workflows
 from .core import ROOT, REVIEWERS, digest, index, key, load, metrics, require
 from .targets import sections, validate_findings
 
@@ -121,9 +121,10 @@ def training_record(row, findings):
 
 class Budget:
     """Reserve before sending; an interrupted/failed call is never silently repeated."""
-    def __init__(self, directory, limits):
+    def __init__(self, directory, limits, *, offline=False):
         self.directory = directory
         self.limits = limits
+        self.offline = offline
         self.lock = threading.Lock()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.costs = None
@@ -150,6 +151,7 @@ class Budget:
                 require(record["fingerprint"] == fingerprint, "Frozen request changed; refusing to mix runs")
                 require("answer" in record, f"Unfinished request {name}. Inspect ledger before proceeding.")
                 return record["answer"], record["stats"]
+            require(not self.offline, f"Missing cached response for offline replay: {name}")
             self._load_costs()
             count, cost = len(self.costs), sum(self.costs.values())
             require(count < self.limits["max_calls"] and cost + reserve <= self.limits["max_usd"],
@@ -174,11 +176,20 @@ def parse_findings(response):
     return findings
 
 
-def review_one(row, arm, version, model, budget):
+def review_one(row, arm, version, model, budget, *, keep_incomplete=False):
     prompt, rules = REVIEWERS[row["target"]]
     instructions, catalog = version[prompt], version[rules]
     response, stats = budget.call(f"{arm}-{row['id']}", instructions,
                                   dict(rules=catalog, diff=row["text"]), model)
+    if keep_incomplete:
+        # Retain the original response in the ledger. Never request a better sample.
+        items = response.get("findings", response.get("results", []))
+        missing = [i for i, item in enumerate(items)
+                   if str(item.get("fix") or "").strip() in ("", scoring.MISSING_FIX)]
+        if missing:
+            response = dict(findings=[dict(x, fix=scoring.MISSING_FIX) if i in missing else x
+                                      for i, x in enumerate(items)])
+            stats = dict(stats, missing_fix=missing)
     return dict(stats, findings=parse_findings(response))
 
 

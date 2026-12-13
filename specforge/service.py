@@ -117,6 +117,8 @@ def records():
 def ask(instructions, payload, model):
     key = os.environ.get("OPENAI_API_KEY", "").strip()
     require(key, "OPENAI_API_KEY is missing. Configure the GitHub Actions repository secret.")
+    require(not key.lower().startswith("01000000d08c9ddf"),
+            "OPENAI_API_KEY contains Windows DPAPI ciphertext. Decrypt it locally before invoking the API.")
     body = encode(clean(payload))
     require(len(instructions) + len(body) <= model["max_input_chars"], "Input exceeds model.max_input_chars")
     options = {"reasoning_effort": model["reasoning_effort"]} if "reasoning_effort" in model else {}
@@ -150,6 +152,10 @@ def ask(instructions, payload, model):
 
 def skill(name):
     return (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+
+
+def fact_prompt():
+    return skill("review-facts") + "\n" + (SKILLS / "review-facts/consistency.md").read_text(encoding="utf-8")
 
 
 def baseline(target="code"):

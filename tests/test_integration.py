@@ -11,6 +11,13 @@ from specforge import core, service, workflows
 
 
 class ConnectionTests(unittest.TestCase):
+    @patch.dict(os.environ, OPENAI_API_KEY="01000000d08c9ddf-test-only")
+    @patch("urllib.request.urlopen")
+    def test_encrypted_file_is_never_sent_as_a_bearer_token(self, request):
+        with self.assertRaisesRegex(ValueError, "DPAPI"):
+            service.smoke(core.load()["model"])
+        request.assert_not_called()
+
     @patch.dict(os.environ, OPENAI_API_KEY="")
     @patch("urllib.request.urlopen")
     def test_missing_secret_stops_before_request(self, request):

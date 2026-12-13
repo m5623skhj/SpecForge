@@ -134,16 +134,21 @@ def run(root, cfg, live=False, human=None, controls_only=False):
     directory = root / "facts-criteria"
     limit = dict(max_calls=judge["max_calls"], max_usd=judge["max_usd"])
     budget = exp.Budget(directory / "ledger", limit)
-    instructions = service.skill("review-facts")
+    instructions = service.fact_prompt()
     settings = {k: v for k, v in cfg.items() if k != "improvement"}
-    stamp = digest(encode([cases, instructions, scoring.measurement_config(settings), control(), remedy_control()]))
+    def signature(prompt):
+        return digest(encode([cases, prompt, scoring.measurement_config(settings), control(), remedy_control()]))
+    manifest = directory / "freeze.json"
+    legacy = service.skill("review-facts")
+    if manifest.exists() and read(manifest)["fingerprint"] == signature(legacy):
+        instructions = legacy
+    stamp = signature(instructions)
     requests = {"control": control(), "remedy-control": remedy_control(),
                 **{c["id"]: c["payload"] for c in cases if c["lookup"]}}
     require(len(requests) <= limit["max_calls"], "Not enough calls for a full comparison")
     print("Cases", len(cases), "controls + judge requests", len(requests), "limit", limit, flush=True)
     if not live and human is None:
         return
-    manifest = directory / "freeze.json"
     if manifest.exists():
         require(read(manifest)["fingerprint"] == stamp, "Frozen evaluation changed")
     else:

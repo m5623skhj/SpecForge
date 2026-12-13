@@ -308,7 +308,9 @@ def compare(rows, refs, cluster, cfg, regression=False):
         state = "manual"
     else:
         state = "fail" if failed else "manual" if manual else "pass"
+    disputed = any(unresolved(x["arms"][k]) for x in rows for k in ARMS)
     return dict(summary=summary, rates=rates, gain_pp=delta, noise_pp=noise, groups=len(groups),
+                performance=scoring.performance(a, c, quality, disputed),
                 remedies=remedies, missed_runs=missed_runs,
                 hard=sorted(hard), pending=sorted(pending), regressions=sorted(changed), intermittent=sorted(intermittent),
                 failed=failed, manual=manual, state=state)

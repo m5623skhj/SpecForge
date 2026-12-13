@@ -75,6 +75,29 @@ class ReplicationTests(unittest.TestCase):
         self.bad["score"]["fix_units"] = 0
         self.assertIn("remedy_floor", rep.compare(self.rows, self.refs, CLUSTER, self.cfg)["failed"])
 
+    def test_improved_detection_with_mixed_contract_fix_cannot_auto_pass(self):
+        # Baseline misses this noncritical defect on every run. All other hits are partial.
+        self.bad["score"]["fix_units"] = 1
+        for row in self.rows:
+            if row["id"] != "0":
+                continue
+            row["arms"]["A"] = result([REF])
+            new = row["arms"]["C"] = result([REF], (ITEM, "g0"))
+            new["decisions"][0].update(fix=1, remedy_flags=["mixed", "changes_contract"],
+                                       alternatives=[dict(score=2, changes_contract=False),
+                                                     dict(score=0, changes_contract=True)])
+            score = scoring.score([REF], [ITEM], new["decisions"], self.cfg["scoring"]["weights"])
+            # Exercise migration from frozen evidence as well as current-format records.
+            if row["run"] == 1:
+                score.pop("risks")
+            new["score"] = dict(score, cost=1, seconds=1)
+        report = rep.compare(self.rows, self.refs, CLUSTER, self.cfg)
+        self.assertEqual(report["performance"]["state"], "improved")
+        self.assertEqual(report["state"], "manual")
+        self.assertEqual(len(report["remedies"]["review"]), 3)
+        self.assertEqual(report["remedies"]["blocked"], [])
+        self.assertIn("remedy_changes_contract", report["manual"])
+
     def test_small_recall_loss_needs_review_not_automatic_promotion(self):
         # Twenty defect opportunities with one ordinary miss, while removing five false alarms.
         refs = {str(i): [REF] for i in range(4)}

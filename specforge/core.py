@@ -185,6 +185,19 @@ def metrics(totals):
                 cost=totals["cost"] / totals["runs"], time=totals["seconds"] / totals["runs"])
 
 
+def performance(delta, quality, pending=False):
+    """F1 trend is descriptive. Only the independent eligibility state can unlock a change."""
+    if pending:
+        state = "inconclusive"
+    elif delta["f1"] > 0 and delta["f1"] + 1e-9 >= quality["min_f1_gain_pp"]:
+        state = "improved"
+    elif delta["f1"] < 0:
+        state = "declined"
+    else:
+        state = "no_gain"
+    return dict(state=state, delta_pp=delta)
+
+
 def evaluate(cases, quality, run):
     """Compare paired runs, reusing a compatible baseline only on the first pass."""
     require(cases, "No validation PRs")
@@ -228,6 +241,7 @@ def evaluate(cases, quality, run):
         if len(false) > quality["max_new_p1_false"]:
             failed.append("new_p1_false")
         report = dict(runs=attempt, baseline=a, candidate=b, delta_pp=delta, failed=failed,
+                      performance=performance(delta, quality),
                       p1_misses=len(misses), new_p1_false=len(false))
         close = abs(delta["f1"] - quality["min_f1_gain_pp"]) < quality["retry_margin_pp"]
         if not close or set(failed) - {"f1", "precision", "recall"}:

@@ -1,10 +1,11 @@
 """Blind semantic matching and deterministic review quality metrics."""
 from collections import Counter
-from .core import digest, metrics, require
+from .core import digest, metrics, performance as detection_performance, require
 from .service import encode
 
 RATINGS = ("root_cause", "impact", "fix")
 ARM_NAMES = "ABD"
+MISSING_FIX = "[missing fix field]"
 
 
 def measurement_config(cfg):
@@ -77,7 +78,9 @@ def from_facts(payload, answer, *, criteria=False):
         options = fact["options"]
         require(isinstance(options, list), "Missing remedy alternatives")
         matched = match.startswith("g")
-        require(matched == bool(options) and (matched or not (cause or impact)), "Contradictory facts")
+        missing_fix = findings[key]["fix"] == MISSING_FIX
+        require((matched == bool(options) or matched and missing_fix)
+                and (matched or not (cause or impact)), "Contradictory facts")
         scores, flags = [], set()
         if criteria:
             options = [derive_effects(opt) for opt in options]
@@ -127,6 +130,22 @@ def located(x, ref):
     return x["path"] == ref["path"] and ref["line_start"] <= x["line"] <= ref["line_end"]
 
 
+def remedy_risks(findings, decisions, p1):
+    """A safe alternative must belong to the same finding. Never combine duplicates."""
+    risks = []
+    for item, decision in zip(findings, decisions, strict=True):
+        flags = set(decision.get("remedy_flags", []))
+        options = decision.get("alternatives", [])
+        reviewable = (flags == {"mixed", "changes_contract"} and not p1
+                      and item.get("severity") in ("P2", "P3")
+                      and any(o.get("changes_contract") for o in options)
+                      and any(o.get("score") == 2 and not o.get("changes_contract") for o in options)
+                      and not any(o.get("regresses") or o.get("uncertain") for o in options))
+        for flag in sorted(flags & {"changes_contract", "regresses"}):
+            risks.append(dict(flag=flag, defect=decision["match"], reviewable=reviewable))
+    return risks
+
+
 def score(refs, findings, decisions, weights):
     require(len(findings) == len(decisions), "Incomplete review")
     points, flags, used = {}, set(), set()
@@ -161,6 +180,7 @@ def score(refs, findings, decisions, weights):
     if false_p1:
         flags.add("p1_false")
     return dict(tp=len(used), fp=len(findings)-len(used), fn=len(refs)-len(used),
+                risks=remedy_risks(findings, decisions, p1),
                 fix_units=sum(decisions[i]["fix"] for i in used),
                 fix_pending=sum(bool(decisions[i].get("remedy_flags")) for i in used),
                 clean=int(not refs), noisy=int(not refs and bool(findings)), points=points,
@@ -184,12 +204,29 @@ def remedy_guard(cases, baseline, candidate, table, policy):
     """Protect every objective, including alternatives and duplicate findings outside the best match."""
     before, after = (table[arm]["remedy_percent"] for arm in (baseline, candidate))
     failures, manual, affected = [], [], {}
+    blocked, review, introduced, shared = [], [], [], []
+    # Runs vary independently. A risk seen in another baseline run of this same
+    # defect is not novel, but it still needs the same safety decision.
+    previous = {(case["id"], r["flag"], r["defect"]) for case in cases
+                for r in case["scores"][baseline].get("risks", [])}
+    for case in cases:
+        new = case["scores"][candidate]
+        risks = list(new.get("risks", []))
+        # Older summaries without per-option evidence must fail closed.
+        for flag in ("changes_contract", "regresses"):
+            if "remedy_" + flag in new["flags"] and not any(r["flag"] == flag for r in risks):
+                risks.append(dict(flag=flag, defect=None, reviewable=False))
+        for risk in risks:
+            item = dict(id=case["id"], run=case.get("run"), **risk)
+            (review if risk["reviewable"] else blocked).append(item)
+            key = case["id"], risk["flag"], risk["defect"]
+            (shared if key in previous else introduced).append(item)
     for flag in ("changes_contract", "regresses", "uncertain", "mixed"):
         ids = sorted({case["id"] for case in cases
                       if "remedy_" + flag in case["scores"][candidate]["flags"]})
         if ids:
             affected[flag] = ids
-            destination = failures if flag in ("changes_contract", "regresses") else manual
+            destination = failures if any(r["flag"] == flag for r in blocked) else manual
             destination.append("remedy_" + flag)
     if after is None:
         if table[candidate]["fn"]:
@@ -199,8 +236,15 @@ def remedy_guard(cases, baseline, candidate, table, policy):
             failures.append("remedy_floor")
         if before is not None and before - after > policy["max_remedy_drop_pp"] + 1e-9:
             failures.append("remedy_drop")
-    unsafe = bool({"changes_contract", "regresses"}.intersection(affected))
-    return dict(before=before, after=after, affected=affected, unsafe=unsafe, failed=failures, manual=manual)
+    return dict(before=before, after=after, affected=affected, unsafe=bool(blocked),
+                blocked=blocked, review=review, introduced=introduced, shared=shared,
+                failed=failures, manual=manual)
+
+
+def performance(before, after, quality, pending):
+    """Measure detection independently of eligibility to deploy a proposed change."""
+    delta = {k: after[k] - before[k] for k in ("f1", "precision", "recall")}
+    return detection_performance(delta, quality, pending or before["tp"] + before["fn"] == 0)
 
 
 def compare(cases, policy, quality, *, baseline="B", candidate="D", arms=ARM_NAMES):
@@ -236,5 +280,8 @@ def compare(cases, policy, quality, *, baseline="B", candidate="D", arms=ARM_NAM
     state = "manual" if manual else "fail" if failures else "pass"
     if remedies["unsafe"]:
         state = "fail"
+    disputed = any(set(c["scores"][arm]["flags"]) & {"uncertain", "invalid", "new"}
+                   for c in cases for arm in (baseline, candidate))
     return dict(summary=table, pending=pending, regressions=misses, new_p1_false=new_false,
+                performance=performance(b, d, quality, disputed),
                 failed=failures, manual=manual, remedies=remedies, state=state)
