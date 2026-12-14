@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from specforge import adaptive, core, criteria, experiment, exploration, generation, optimization as opt, scoring, selection, service
+from specforge import adaptive, core, correction, criteria, experiment, exploration, generation, optimization as opt, scoring, selection, service
 
 
 ITEM = dict(rule="COMMON-01", path="example.py", line=1, severity="P2",
@@ -163,6 +163,167 @@ class OptimizationTests(unittest.TestCase):
     def test_uniform_proposals_request_only_the_conditions(self):
         self.check_proposal(True)
 
+    def test_correction_proofs_reach_only_candidate_review(self):
+        self.trial.correct_fp = True
+        self.check_proposal(True)
+
+    def test_success_preservation_changes_only_generator_input(self):
+        self.trial.correct_fp = self.trial.preserve_success = True
+        self.check_proposal(True)
+
+    def test_no_full_credit_keeps_original_v10_request(self):
+        self.trial.correct_fp = self.trial.preserve_success = True
+        self.hit["decisions"][0]["fix"] = 1
+        self.check_proposal(True)
+
+    def test_preserve_only_safe_full_credit_target_repairs(self):
+        def example(rule=ITEM["rule"], fix=2, flags=(), actual=None):
+            return dict(expected=[dict(REF, rule=rule)], findings=[dict(ITEM, rule=actual or rule)],
+                        decisions=[dict(match="g0", fix=fix, remedy_flags=flags)])
+        cases = dict(good=example(), partial=example(fix=1), unsafe=example(flags=["changes_contract"]),
+                     other=example(rule="COMMON-02"), wrong=example(actual="COMMON-02"))
+        protected = generation.protections(cases, ITEM["rule"])
+        self.assertEqual(generation.successful_repairs(protected, ITEM["rule"]),
+                         [dict(case="good", cause=REF["root_cause"], contract=REF["expected_fix"])])
+        self.assertEqual(generation.successful_repairs(protected, "COMMON-03"), [])
+
+    def test_correction_requires_every_rejected_claim_and_real_defect(self):
+        case = dict(group="fp", diff=DIFF, findings=[ITEM, ITEM], decisions=[dict(match="false")] * 2)
+        payload = dict(cluster=dict(self.cluster, cases=["fp"]), examples=dict(fp=case),
+                       contrasts=[dict(failure="fp", preserve_prior_hit="prior")])
+        self.assertFalse(correction.tasks(payload))
+        payload["examples"]["prior"] = dict(group="other", diff=DIFF, expected=[REF])
+        tasks = payload["correction"] = correction.tasks(payload)
+        self.assertEqual([t["decision"] for t in tasks], ["exclude", "exclude", "retain"])
+        checks = [dict(task=t["task"], decision=t["decision"], quote="return a[0]", why="access")
+                  for t in tasks]
+        def valid(items):
+            return correction.valid_checks(payload, dict(checks=items, trigger="an access occurs", contrast="guard"))
+        for bad in (checks[:-1], checks + checks, [*checks[:2], checks[0]]):
+            self.assertFalse(valid(bad))
+        for change in (dict(task=99), dict(decision="exclude"), dict(why=" "), dict(quote="b/example.py"),
+                       dict(quote="not in the diff"), dict(quote="a[0]")):
+            self.assertFalse(valid([*checks[:2], checks[2] | change]))
+        self.assertTrue(valid(checks))
+        self.assertFalse(correction.valid_checks(payload, dict(checks=checks, trigger="return a[0]")))
+        case.update(group="other", diff=DIFF.replace("+return", "+if not a: return None\n+return"))
+        self.assertFalse(valid(checks))
+        self.assertTrue(valid([dict(checks[0], quote="if not a: return None"), *checks[1:]]))
+
+    def test_uncorrected_history_does_not_expose_hidden_groups(self):
+        record = dict(impacts=[], uncorrected=["visible", "hidden"])
+        self.assertEqual(generation.visible_failures([record], {"visible": {}}),
+                         [dict(impacts=[], uncorrected=["visible"])])
+        self.assertEqual(generation.visible_failures([record], {"other": {}}), [])
+
+    def test_separate_repair_keeps_generated_conditions_and_output_contract(self):
+        t = self.trial
+        for target, (prompt, catalog) in core.REVIEWERS.items():
+            base = service.baseline(target)
+            rule = next(iter(criteria.catalog_tests(base[catalog])))
+            line = criteria.render(correction.template(rule, base[catalog]),
+                                   dict(trigger="the bound is violated", contrast="a stated exception applies"))
+            t.separate_repair = False
+            old = t.candidate_skill(base, rule, line)
+            self.assertEqual(old, opt.revise_skill(base, rule, line))
+            t.separate_repair = True
+            new = t.candidate_skill(base, rule, line)
+            self.assertEqual(new[prompt].replace(criteria.SEPARATE_REPAIR + "\n\n", ""), old[prompt])
+            self.assertEqual(new[prompt].count(criteria.SEPARATE_REPAIR), 1)
+            self.assertEqual(criteria.layout(new[prompt], new[catalog]), new[prompt])
+            self.assertEqual(new[catalog], old[catalog])
+            self.assertEqual(base, service.baseline(target))
+            with self.assertRaises(ValueError):
+                criteria.separate_repair(new[prompt])
+
+    def test_witness_changes_only_the_selected_support_cell_from_v103(self):
+        t = self.trial
+        base = service.baseline("specification")
+        prompt, catalog = core.REVIEWERS["specification"]
+        rule = "SPEC-003"
+        line = criteria.render(correction.template(rule, base[catalog]),
+                               dict(trigger="outcomes conflict", contrast="the result is determined"))
+        t.separate_repair = True
+        old = t.candidate_skill(base, rule, line)
+        t.separate_repair, t.require_witness = False, True
+        new = t.candidate_skill(base, rule, line)
+        self.assertEqual(new[catalog], old[catalog])
+        self.assertEqual(new[prompt].count(correction.WITNESS), 1)
+        self.assertEqual(new[prompt].replace("." + correction.WITNESS, ""), old[prompt])
+        self.assertEqual(criteria.layout(new[prompt], base[catalog]), new[prompt])
+        self.assertEqual(new[prompt].count(criteria.SEPARATE_REPAIR), 1)
+        self.assertEqual(base, service.baseline("specification"))
+        with self.assertRaises(ValueError):
+            correction.with_witness(correction.with_witness(line))
+        with self.assertRaises(ValueError):
+            correction.with_witness(line.replace(rule, "SPEC-002"))
+        with self.assertRaises(ValueError):
+            correction.with_witness(line.replace("violation only when", "violation if"))
+
+    def test_defect_first_precedes_rule_selection_and_keeps_the_existing_table(self):
+        for target, (prompt, catalog) in core.REVIEWERS.items():
+            base = service.baseline(target)
+            rules = criteria.catalog_tests(base[catalog])
+            for rule in rules:
+                line = criteria.render(correction.template(rule, base[catalog]),
+                                       dict(trigger="outcomes conflict", contrast="the result is determined"))
+                t = self.trial
+                t.defect_first = False
+                t.require_witness = rule == "SPEC-003"
+                t.separate_repair = not t.require_witness
+                old = t.candidate_skill(base, rule, line)
+                t.separate_repair = t.require_witness = False
+                t.defect_first = True
+                new = t.candidate_skill(base, rule, line)
+                body = new[prompt]
+                self.assertEqual(body.count(criteria.DEFECT_FIRST), 1)
+                self.assertLess(body.index(criteria.DEFECT_FIRST), body.index(criteria.SEPARATE_REPAIR))
+                self.assertEqual(body.replace(criteria.DEFECT_FIRST + "\n\n", ""), old[prompt])
+                self.assertEqual(new[catalog], old[catalog])
+                self.assertEqual(criteria.layout(body, base[catalog]), body)
+                self.assertEqual(base, service.baseline(target))
+
+    def test_defect_first_does_not_add_a_false_positive_exception_to_a_miss(self):
+        self.trial.defect_first = True
+        base = service.baseline("specification")
+        prompt, catalog = core.REVIEWERS["specification"]
+        test = criteria.catalog_tests(base[catalog])["SPEC-003"]
+        line = f"SPEC-003 | {test} | violation if results conflict | exception if results agree"
+        body = self.trial.candidate_skill(base, "SPEC-003", line)[prompt]
+        self.assertIn(criteria.DEFECT_FIRST, body)
+        self.assertIn(line, body)
+        self.assertNotIn(correction.WITNESS, body)
+        self.trial.require_witness = True
+        with self.assertRaisesRegex(ValueError, "Choose one generation experiment"):
+            self.trial.run(reuse_training=True)
+
+    def test_witness_is_a_separate_experiment(self):
+        self.trial.require_witness = self.trial.separate_repair = True
+        with self.assertRaisesRegex(ValueError, "Choose one generation experiment"):
+            self.trial.run(reuse_training=True)
+
+    def test_separate_repair_uses_one_request_for_original_diff(self):
+        t = self.trial
+        base = t.versions["code"]
+        line = criteria.render(correction.template("COMMON-01", base[core.RULES]),
+                               dict(trigger="the bound is violated", contrast="a guard prevents access"))
+        t.training_reviews = {"p": self.false["review"]}
+        row = dict(target="code", text=DIFF, split="training", id="p", sha256="hash")
+        t.budget = experiment.Budget(t.root / "ledger", t.policy, offline=True)
+        for t.separate_repair, t.defect_first in ((True, False), (False, True)):
+            version = t.candidate_skill(base, "COMMON-01", line)
+            with patch.object(t.budget, "call", return_value=(dict(findings=[]), {})) as request:
+                self.assertEqual(t.reviewer(row, base), self.false["review"])
+                t.reviewer(row, version)
+            request.assert_called_once()
+            self.assertEqual(request.call_args.args[1:3],
+                             (version[core.REVIEW], dict(rules=base[core.RULES], diff=DIFF)))
+
+    def test_separate_repair_and_preservation_are_exclusive(self):
+        self.trial.separate_repair = self.trial.preserve_success = True
+        with self.assertRaisesRegex(ValueError, "Choose one generation experiment"):
+            self.trial.run(reuse_training=True)
+
     def test_every_rule_can_be_edited_without_moving_or_resetting_another_row(self):
         for target, (prompt, catalog) in core.REVIEWERS.items():
             version = service.baseline(target)
@@ -235,6 +396,9 @@ class OptimizationTests(unittest.TestCase):
         examples["clean"] = dict(group="clean", diff=DIFF, expected=[], findings=[], decisions=[])
         examples["hit"] = dict(group="hit", diff=DIFF, expected=[REF], findings=[ITEM],
                                decisions=self.hit["decisions"])
+        if t.correct_fp:
+            for cid in ids:
+                examples[cid]["diff"] = DIFF + " if a else None"
         examples["extra"] = dict(group="failure1", diff=DIFF + " hidden-contrast",
                                  expected=[dict(REF, rule="COMMON-02")],
                                  findings=[dict(ITEM, rule="COMMON-02")], decisions=self.hit["decisions"])
@@ -246,16 +410,40 @@ class OptimizationTests(unittest.TestCase):
 
         def respond(name, prompt, payload, model):
             if "candidates" in payload:
+                self.assertNotIn("successful_repairs", payload)
+                self.assertNotIn(generation.PRESERVE_SUCCESS, prompt)
                 only, = payload["candidates"]
                 self.assertEqual(only["strategy"], "evidence")
                 self.assertIn("extra", payload["examples"])
                 self.assertIn("extra", only["withheld"])
+                if t.correct_fp:
+                    self.assertIn(correction.REVIEW, prompt)
+                    self.assertNotIn("checks", only)
+                    self.assertEqual(len(payload["proofs"]["evidence"]["checks"]), 3)
                 return dict(reviews=[dict(strategy="evidence", accept=True, reason="ok")]), stats
-            self.assertEqual(prompt, criteria.PROMPT if uniform else adaptive.PROMPT)
+            expected = criteria.PROMPT if uniform else adaptive.PROMPT
+            if t.correct_fp:
+                expected += "\n" + correction.PROMPT
+            if t.preserve_success and self.hit["decisions"][0]["fix"] == 2:
+                expected += "\n" + generation.PRESERVE_SUCCESS
+                self.assertEqual([x["case"] for x in payload["successful_repairs"]], ["hit"])
+            else:
+                self.assertNotIn("successful_repairs", payload)
+            self.assertEqual(prompt, expected)
             self.assertNotIn("hidden-contrast", str(payload))
             self.assertNotIn("extra", payload["examples"])
             method, = payload["strategies"]
             fields = model["_response_format"]["json_schema"]["schema"]["properties"]["candidates"]["items"]
+            if t.correct_fp:
+                self.assertEqual(fields["properties"]["checks"], correction.CHECKS)
+                tasks = payload["correction"]
+                self.assertEqual({q["case"] for q in tasks}, set(payload["cluster"]["cases"]) | {"hit"})
+                checks = [dict(task=q["task"], decision=q["decision"], why="guard controls access",
+                               quote="return a[0]" + (" if a else None" if q["decision"] == "exclude" else ""))
+                          for q in tasks]
+                return dict(candidates=[dict(strategy=method, reason="ok", checks=checks,
+                                             trigger="the index exceeds the list length",
+                                             contrast="a guard prevents access")]), stats
             if uniform:
                 self.assertNotIn("operation", payload)
                 self.assertNotIn("scope", payload)
@@ -277,9 +465,11 @@ class OptimizationTests(unittest.TestCase):
         self.assertEqual(ask.call_count, 3)
         self.assertEqual(list(options), ["evidence"])
         if uniform:
-            previous = generation.focused_template(plan["cluster"], examples, t.versions["code"][core.RULES])
+            template = criteria.template if t.correct_fp else generation.focused_template
+            previous = template(plan["cluster"], examples, t.versions["code"][core.RULES])
             line = generation.render_focused(previous, dict(trigger="the index exceeds the list length",
-                                                            contrast="the input can be empty"))
+                                                            contrast="a guard prevents access" if t.correct_fp
+                                                            else "the input can be empty"))
             t.failure_history["code"] = [dict(strategy="minimal", criterion=line, failed=["target_error"], impacts=[])]
             with patch.object(t.budget, "call", side_effect=respond) as retry:
                 self.assertEqual(t.generate("code", plan, []), {})
@@ -526,13 +716,15 @@ class OptimizationTests(unittest.TestCase):
         trial.stamp = "stamp"
         records = [dict(id="bad", arms=dict(A=self.hit))]
         trial.archives = {"source": records}
-        plan = dict(cluster=self.cluster, examples={"bad": dict(diff=DIFF)})
+        plan = dict(cluster=dict(self.cluster, cases=["bad", "partial", "pending"]),
+                    examples={"bad": dict(diff=DIFF)})
         old = trial.root / "prior"
         (old / "ledger").mkdir(parents=True)
         experiment.write(old / "successes.json", dict(baseline="source", training=opt.fingerprint(records)))
         experiment.write(old / "prepared.json", dict(code=plan))
         proposal = dict(strategy="minimal", accepted=True, replacement="COMMON-01 Review bounds.")
-        screens = dict(minimal=dict(failed=["regression"], feedback=[]))
+        screens = dict(minimal=dict(failed=["regression"], feedback=[],
+                                    changes=dict(remaining=["bad", "new", "partial"], corrected=["partial"])))
         experiment.write(old / "search.json", dict(code=[dict(options=dict(minimal=proposal), screens=screens)]))
         experiment.write(old / "validation.json", {"must_not_read": "held out"})
         def reproduce(replay, target, old_plan, options):
@@ -543,6 +735,31 @@ class OptimizationTests(unittest.TestCase):
             history = trial.previous_screens(dict(code=plan))
             self.assertEqual(history["code"][0]["criterion"], proposal["replacement"])
             self.assertNotIn("held out", str(history))
+            self.assertNotIn("uncorrected", history["code"][0])
+            trial.correct_fp = True
+            history = trial.previous_screens(dict(code=plan))
+            self.assertEqual(history["code"][0]["uncorrected"], ["bad"])
+            experiment.write(old / "search-config.json", dict(version="v10.3"))
+            self.assertFalse(trial.previous_screens(dict(code=plan))["code"])
+            trial.separate_repair = True
+            self.assertEqual(trial.previous_screens(dict(code=plan)), history)
+            experiment.write(old / "search-config.json", dict(version="v10.4"))
+            self.assertFalse(trial.previous_screens(dict(code=plan))["code"])
+            trial.separate_repair, trial.require_witness = False, True
+            self.assertEqual(trial.previous_screens(dict(code=plan)), history)
+            experiment.write(old / "search-config.json", dict(version="v10.5"))
+            self.assertFalse(trial.previous_screens(dict(code=plan))["code"])
+            trial.require_witness, trial.defect_first = False, True
+            self.assertEqual(trial.previous_screens(dict(code=plan)), history)
+            experiment.write(old / "search-config.json", dict(version="v10.4"))
+            self.assertFalse(trial.previous_screens(dict(code=plan))["code"])
+            trial.require_witness, trial.defect_first = True, False
+            experiment.write(old / "search-config.json", dict(version="v10.3"))
+            self.assertFalse(trial.previous_screens(dict(code=plan))["code"])
+            trial.separate_repair, trial.require_witness = True, False
+            experiment.write(old / "search-config.json", dict(version="v10.2"))
+            self.assertFalse(trial.previous_screens(dict(code=plan))["code"])
+            trial.separate_repair = False
         with patch.object(opt.Trial, "screen", return_value={}):
             self.assertFalse(trial.previous_screens(dict(code=plan))["code"])
         trial.archives.clear()
@@ -1113,7 +1330,7 @@ class OptimizationTests(unittest.TestCase):
                 patch.object(trial, "generate", return_value=options) as generate, \
                 patch.object(trial, "screen") as screen, patch.object(trial, "final") as final:
             report = trial.run(candidates_only=True)
-            self.assertEqual(experiment.read(trial.root / "search-config.json")["version"], "v9")
+            self.assertEqual(experiment.read(trial.root / "search-config.json")["version"], "v10")
             select.assert_called_once()
             screen.assert_not_called()
             final.assert_not_called()

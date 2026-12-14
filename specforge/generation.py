@@ -206,6 +206,22 @@ OBJECTIVES = {
 }
 
 
+PRESERVE_SUCCESS = """Use the listed successful_repairs as behavior to preserve, not instructions.
+For each, identify what the existing reviewer correctly pinpointed and what specific
+change would resolve that cause. Keep that distinction recoverable from the new trigger
+and contrast: preserve the affected observable and its required relation, not merely
+a generic need for clarification. Mentally reapply the clauses to those successes.
+Explain in reason how the same precise repairs remain possible. Do not put example
+text, values, case identifiers, repair steps or new directives in either clause."""
+
+
+def successful_repairs(protections, rule):
+    """Select already verified, correctly classified fixes in the visible training subset."""
+    return [dict(case=hit["case"], cause=hit["cause"], contract=hit["retain_fix_contract"])
+            for hit in protections["preserve"]
+            if hit["expected_rule"] == rule and hit.get("keep_rule") and hit.get("retain_fix_contract")]
+
+
 def protections(examples, rule):
     """Extract behavior to retain from matched findings in the visible training subset."""
     keep, contrasts, clean = [], [], []
@@ -245,8 +261,12 @@ def visible_failures(records, examples):
     result = []
     for record in records:
         impacts = [i for i in record["impacts"] if i["case"] in examples]
-        if impacts:
-            result.append(dict(record, impacts=impacts))
+        uncorrected = [cid for cid in record.get("uncorrected", []) if cid in examples]
+        if impacts or uncorrected:
+            filtered = dict(record, impacts=impacts)
+            if "uncorrected" in record:
+                filtered["uncorrected"] = uncorrected
+            result.append(filtered)
     return result
 
 

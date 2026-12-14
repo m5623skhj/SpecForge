@@ -185,6 +185,11 @@ class TargetTests(unittest.TestCase):
                                  contrast="an endpoint belongs to one range", reason="evidence"), {})
         change = workflows.propose(version, training, dict(min_evidence_prs=2), self.cfg["model"])
         self.assertIn("- SPEC-002 |", change["content"])
+        self.assertIn("violation only when two ranges overlap at an endpoint", change["content"])
+        self.assertEqual(ask.call_args.args[1]["false_positive_rules"], ["SPEC-002"])
+        training[1]["pr"] = training[0]["pr"]
+        change = workflows.propose(version, training, dict(min_evidence_prs=2), self.cfg["model"])
+        self.assertNotIn("false_positive_rules", ask.call_args.args[1])
         self.assertIn("violation if two ranges overlap at an endpoint", change["content"])
         self.assertEqual(change["content"].count("- SPEC-"), 5)
         self.assertNotIn("COMMON-01", change["content"])

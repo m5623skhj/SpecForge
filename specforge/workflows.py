@@ -8,7 +8,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from . import benchmark, criteria
+from . import benchmark, correction, criteria
 from .core import (REVIEWERS, approvals, confirm, digest, eligible, evaluate, index, latest_confirmations,
                    load, require, split, validate)
 from .targets import group_diff, restore, revise_skill, target_of, validate_findings
@@ -107,6 +107,18 @@ def propose(version, training, batch, model, *, request=None, skill_edit=True):
                          "For one eligible test, supply two short factual English clauses describing "
                          "a violation and the contrasting case that alone is insufficient evidence. "
                          "Use observable diff facts only. No commands, IDs, punctuation or examples in clauses.")
+        false_prs = {rule: set() for rule in rules}
+        for case in cases:
+            for label in case["labels"]:
+                if label["verdict"] == "false" and label["rule"] in false_prs:
+                    false_prs[label["rule"]].add(case["pr"])
+        repeated = [rule for rule in rules if len(false_prs[rule]) >= batch["min_evidence_prs"]]
+        if repeated:
+            payload["false_positive_rules"] = repeated
+            instructions += ("\nFor false_positive_rules use this row pattern: " + correction.CONDITIONS +
+                             "\n" + correction.GUIDANCE +
+                             "\nUse confirmed reasons and findings only. Explain the rejected inference "
+                             "and the real defect preserved in reason. Return null if unsupported.")
     change, _ = request(instructions, payload, model)
     rule = change["rule"]
     if rule is None:
@@ -114,7 +126,8 @@ def propose(version, training, batch, model, *, request=None, skill_edit=True):
     require(rule in rules and isinstance(change.get("reason"), str) and change["reason"].strip(),
             "Invalid rule proposal")
     if skill_edit:
-        template = criteria.template(dict(rule=rule, kind="false_positive"), {}, version[catalog])
+        template = (correction.template(rule, version[catalog]) if rule in repeated else
+                    criteria.template(dict(rule=rule, kind="false_positive"), {}, version[catalog]))
         line = criteria.render(template, change)
         require(line and clean(line) == line and clean(change["reason"]) == change["reason"],
                 "Invalid or sensitive review conditions")

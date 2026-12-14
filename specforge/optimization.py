@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 
-from . import adaptive, criteria, expanded, experiment as exp, exploration, generation, scoring, selection, service
+from . import adaptive, correction, criteria, expanded, experiment as exp, exploration, generation, scoring, selection, service
 from .core import REVIEWERS, digest, load, require
 from .experiment import read, write
 from .service import encode
@@ -70,6 +70,11 @@ class Trial:
     focused = False
     adaptive = False
     uniform = False
+    correct_fp = False
+    preserve_success = False
+    separate_repair = False
+    require_witness = False
+    defect_first = False
     retry_width = None
     expanded_target = None
 
@@ -386,6 +391,17 @@ class Trial:
                     continue
                 old = read(source / "prepared.json")
                 replay = copy(self)
+                config = source / "search-config.json"
+                revision = read(config).get("version") if config.is_file() else None
+                # Do not feed an experimental arm's failures into its control.
+                if ((revision == "v10.5" and not self.defect_first)
+                        or (revision == "v10.4" and not self.require_witness)
+                        or (revision == "v10.3" and not self.separate_repair)
+                        or (revision == "v10.2" and (self.separate_repair or self.require_witness or self.defect_first))):
+                    continue
+                replay.separate_repair = revision == "v10.3"
+                replay.require_witness = revision == "v10.4"
+                replay.defect_first = revision == "v10.5"
                 replay.budget = exp.Budget(folder / "ledger", self.policy, offline=True)
                 replay.training_reviews = {x["id"]: x["arms"]["A"]["review"] for x in entries}
                 if resumed and (binding["plans"] != fingerprint(old) or
@@ -418,6 +434,10 @@ class Trial:
                                     gains=exploration.focused_objectives(report, strategy)))
                             if report["failed"]:
                                 record = generation.failure_record(option, report)
+                                if self.correct_fp and cluster["kind"] == "false_positive":
+                                    changes = report["changes"]
+                                    unchanged = set(prior["cluster"]["cases"]).intersection(changes["remaining"])
+                                    record["uncorrected"] = sorted(unchanged.difference(changes["corrected"]))
                                 memory[target][fingerprint(record)] = record
             except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
                 continue
@@ -431,6 +451,8 @@ class Trial:
             if "template" in payload:
                 del fields["replacement"]
                 fields.update(trigger=dict(type="string"), contrast=dict(type="string"))
+            if "correction" in payload:
+                fields["checks"] = correction.CHECKS
             if "operation" in payload:
                 fields.update({key: dict(type="string") for key in exploration.slots(payload["strategies"][0])})
             model = model | {"_response_format": candidate_format(fields)}
@@ -478,6 +500,8 @@ class Trial:
         original = self.versions[target][catalog]
         cluster = plan["cluster"]
         strategies = list(HYPOTHESES)[:self.policy["max_candidates"]]
+        correcting = self.correct_fp and cluster["kind"] == "false_positive"
+        proofs = {}
         examples = plan["examples"]
         ids = training_panel(plan, self.policy)
         # Extra regression cases belong to the screen, not the proposal prompt.
@@ -580,8 +604,15 @@ class Trial:
                 if strategy == "prune" and not self.uniform:
                     payload["prune_source"] = prune
                 else:
-                    make_template = criteria.template if self.uniform else generation.focused_template
-                    template = make_template(payload["cluster"], visible, original)
+                    if correcting:
+                        payload["correction"] = correction.tasks(payload)
+                        if not payload["correction"]:
+                            continue
+                        prompt += "\n" + correction.PROMPT
+                        template = correction.template(rule, original)
+                    else:
+                        make_template = criteria.template if self.uniform else generation.focused_template
+                        template = make_template(payload["cluster"], visible, original)
                     if not template:
                         continue
                     payload["template"] = template
@@ -606,11 +637,20 @@ class Trial:
                     prompt += ("\nFill trigger and contrast in template with disjoint observable English "
                                "clauses without commands, rule IDs, severity, fix or sentence punctuation."
                                if self.explore else "\n" + generation.LOCAL_PROMPT)
+            if self.preserve_success:
+                successes = generation.successful_repairs(payload["protections"], cluster["rule"])
+                if successes:
+                    payload["successful_repairs"] = successes
+                    prompt += "\n" + generation.PRESERVE_SUCCESS
             response = self.ask(prompt, payload)
             choices = response.get("candidates")
             if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
                 continue
-            c = choices[0]
+            c = choices[0].copy()
+            if correcting:
+                if not correction.valid_checks(payload, c):
+                    continue
+                evidence_checks = c.pop("checks")
             if self.adaptive:
                 if self.uniform:
                     line = criteria.render(payload["template"], c)
@@ -622,6 +662,9 @@ class Trial:
                 if line and strategy != "prune" and adaptive.duplicate(payload["template"], c, seen, threshold):
                     continue
                 if self.uniform and line and strategy != "prune" and prior:
+                    if correcting and adaptive.duplicate(criteria.template(cluster, visible, original),
+                                                         c, seen, threshold):
+                        continue
                     # Failed v7/v8 rows used sentence templates, but the same two clauses.
                     previous_template = generation.focused_template(payload["cluster"], visible, original)
                     if adaptive.duplicate(previous_template, c, seen, threshold):
@@ -637,6 +680,8 @@ class Trial:
                     or not safe_line(original, cluster["rule"], line, examples) or line.casefold() in seen):
                 continue
             seen.add(line.casefold())
+            if correcting:
+                proofs[strategy] = dict(tasks=payload["correction"], checks=evidence_checks)
             candidates[strategy] = dict(strategy=strategy, replacement=line, reason=reason,
                                         parent=parent["replacement"] if parent else None,
                                         withheld=sorted(set(ids) - payload["examples"].keys()))
@@ -649,7 +694,11 @@ class Trial:
                 context["controls"] = plan["controls"]
                 context["examples"].update({k: contrast_example(examples[k], cluster["rule"], "") for k in sorted(extra)})
                 context["protections"] = generation.protections(context["examples"], cluster["rule"])
-            answer = self.ask(service.skill("candidate-review"), dict(context, candidates=list(candidates.values())))
+            review = service.skill("candidate-review")
+            if proofs:
+                review += "\n" + correction.REVIEW
+                context["proofs"] = proofs
+            answer = self.ask(review, dict(context, candidates=list(candidates.values())))
             checks = {c["strategy"]: c for c in answer["reviews"]}
             require(len(checks) == len(answer["reviews"]) and checks.keys() == candidates.keys(),
                     "Incomplete candidate review")
@@ -659,10 +708,19 @@ class Trial:
                          screening=check["reason"])
         return candidates
 
+    def candidate_skill(self, base, rule, line):
+        if self.require_witness or (self.defect_first and correction.is_witness_row(line)):
+            line = correction.with_witness(line)
+        version = revise_skill(base, rule, line)
+        if self.separate_repair or self.require_witness or self.defect_first:
+            prompt = REVIEWERS[target_of(version)][0]
+            version[prompt] = criteria.separate_repair(version[prompt], defect_first=self.defect_first)
+        return version
+
     def screen(self, target, plan, candidates):
         cluster = plan["cluster"]
         base = self.versions[target]
-        variants = {s: revise_skill(base, cluster["rule"], c["replacement"])
+        variants = {s: self.candidate_skill(base, cluster["rule"], c["replacement"])
                     for s, c in candidates.items() if c["accepted"]}
         if not variants:
             return {}
@@ -745,7 +803,7 @@ class Trial:
     def develop(self, target, plan, candidates, screens):
         cluster = plan["cluster"]
         base = self.versions[target]
-        passed = {s: revise_skill(base, cluster["rule"], candidates[s]["replacement"])
+        passed = {s: self.candidate_skill(base, cluster["rule"], candidates[s]["replacement"])
                   for s, report in screens.items() if not report["failed"]}
         if not passed:
             return {}
@@ -761,7 +819,7 @@ class Trial:
         base = self.versions[target]
         versions = {"A": base}
         for name in screens:
-            versions[name] = revise_skill(base, plan["cluster"]["rule"], options[name]["replacement"])
+            versions[name] = self.candidate_skill(base, plan["cluster"]["rule"], options[name]["replacement"])
         results = self.evaluate_set(rows, {target: versions})
         table = {}
         for name in screens:
@@ -957,11 +1015,11 @@ class Trial:
                 # All diagnostic arms were fixed before screening. Only a validation winner gets D.
                 for strategy, option in self.first_options.get(t, {}).items():
                     if option["accepted"]:
-                        versions[t][strategy] = revise_skill(base, cluster["rule"], option["replacement"])
+                        versions[t][strategy] = self.candidate_skill(base, cluster["rule"], option["replacement"])
             elif first:
-                versions[t]["C"] = revise_skill(base, cluster["rule"], first["replacement"])
+                versions[t]["C"] = self.candidate_skill(base, cluster["rule"], first["replacement"])
             if t in winners:
-                versions[t]["D"] = revise_skill(base, cluster["rule"], winners[t]["replacement"])
+                versions[t]["D"] = self.candidate_skill(base, cluster["rule"], winners[t]["replacement"])
         return dict(versions=versions, stops=stops, clusters={t: p["cluster"] for t, p in plans.items()})
 
     def attach_controls(self, directory, replication):
@@ -1080,7 +1138,7 @@ class Trial:
         for strategy, item in proposals.items():
             if not item["accepted"]:
                 continue
-            version = revise_skill(self.versions[target], plan["cluster"]["rule"], item["replacement"])
+            version = self.candidate_skill(self.versions[target], plan["cluster"]["rule"], item["replacement"])
             for path, content in version.items():
                 dest = self.root / "proposals" / strategy / path
                 if self.verify_only:
@@ -1131,6 +1189,9 @@ class Trial:
     def restore_candidates(self, folder):
         frozen, plans = self.verify_generation(folder)
         self.first_options = frozen.first_options
+        self.separate_repair = frozen.separate_repair
+        self.require_witness = frozen.require_witness
+        self.defect_first = frozen.defect_first
         self.training_reviews = frozen.training_reviews
         if frozen.failure_history is not None:
             # Include the generation ledger in the budget for preservation-aware runs.
@@ -1170,8 +1231,23 @@ class Trial:
             instructions.extend([self.preservation, generation.OBJECTIVES])
         version = "skill-rereview-v2" if legacy else "skill-rereview-v3"
         # Older frozen ledgers must replay with the exact original request schema.
-        revision = read(self.root / "search-config.json").get("version") if self.verify_only else "v9"
-        self.uniform = revision == "v9"
+        require(sum((self.separate_repair, self.preserve_success, self.require_witness, self.defect_first)) <= 1,
+                "Choose one generation experiment")
+        revision = "v10.2" if self.preserve_success else "v10"
+        if self.separate_repair:
+            revision = "v10.3"
+        if self.require_witness:
+            revision = "v10.4"
+        if self.defect_first:
+            revision = "v10.5"
+        if self.verify_only:
+            revision = read(self.root / "search-config.json").get("version")
+        self.preserve_success = revision == "v10.2"
+        self.separate_repair = revision == "v10.3"
+        self.require_witness = revision == "v10.4"
+        self.defect_first = revision == "v10.5"
+        self.correct_fp = revision in ("v10", "v10.2", "v10.3", "v10.4", "v10.5")
+        self.uniform = revision == "v9" or self.correct_fp
         self.adaptive = revision == "v8" or self.uniform
         self.focused = revision == "v7" or self.adaptive
         self.explore = revision == "v6" or self.focused
@@ -1194,6 +1270,16 @@ class Trial:
             instructions.extend([adaptive.PROMPT, adaptive.SCOPE, adaptive.PREFER, adaptive.FAMILY])
         if self.uniform:
             instructions.extend([criteria.PROMPT, criteria.HEADER, criteria.DEFAULT, criteria.CONDITIONS])
+        if self.correct_fp:
+            instructions.extend([correction.PROMPT, correction.REVIEW, correction.CONDITIONS, correction.CHECKS])
+        if self.preserve_success:
+            instructions.append(generation.PRESERVE_SUCCESS)
+        if self.separate_repair or self.require_witness or self.defect_first:
+            instructions.append(criteria.SEPARATE_REPAIR)
+        if self.require_witness or self.defect_first:
+            instructions.extend([correction.WITNESS_RULE, correction.WITNESS])
+        if self.defect_first:
+            instructions.append(criteria.DEFECT_FIRST)
         config["digest"] = fingerprint([version, self.stamp, instructions, HYPOTHESES, GENERATION,
                                         self.controls, candidates_only, reuse_training])
         self.freeze("search-config.json", config)
@@ -1203,6 +1289,11 @@ class Trial:
         plans = dict(zip(REVIEWERS, parallel(REVIEWERS, lambda t: analysis.prepare(t, training))))
         if revision == "v5" or self.explore:
             self.freeze("training-analysis.json", self.select_objectives(plans, training))
+        if self.require_witness:
+            cluster = plans["specification"]["cluster"]
+            require(self.expanded_target == "specification" and cluster
+                    and cluster["kind"] == "false_positive" and cluster["rule"] == correction.WITNESS_RULE,
+                    "v10.4 requires a selected SPEC-003 false-positive cluster")
         if not legacy:
             memory = self.root / "failure-history.json"
             self.failure_history = read(memory) if memory.exists() else self.previous_screens(plans)
@@ -1676,9 +1767,22 @@ def main():
     parser.add_argument("--live", action="store_true", help="Run billable optimization and final comparison")
     parser.add_argument("--candidates-only", action="store_true", help="Stop after generation and safety review")
     parser.add_argument("--reuse-training", action="store_true", help="Replay the latest verified training run and failure analysis")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preserve-success", action="store_true", help="Test v10.2 generation with verified successful repairs")
+    mode.add_argument("--separate-repair", action="store_true", help="Test v10.3 finding and repair instructions in one review")
+    mode.add_argument("--require-witness", action="store_true", help="Test v10.4 evidence for SPEC-003 false positives")
+    mode.add_argument("--defect-first", action="store_true", help="Test v10.5 defect evidence before rule selection")
     parser.add_argument("--from-candidates", metavar="RUN", help="Verify and evaluate a saved candidate-only run")
     parser.add_argument("--run-name", help="New local run directory name, or the same name to resume")
     args = parser.parse_args()
+    if args.preserve_success and (not args.reuse_training or args.from_candidates):
+        parser.error("--preserve-success needs --reuse-training and a new candidate search")
+    if args.separate_repair and (not args.reuse_training or args.from_candidates):
+        parser.error("--separate-repair needs --reuse-training and a new candidate search")
+    if args.require_witness and (args.expanded != "specification" or not args.reuse_training or args.from_candidates):
+        parser.error("--require-witness needs --expanded specification --reuse-training and a new candidate search")
+    if args.defect_first and (not args.reuse_training or args.from_candidates):
+        parser.error("--defect-first needs --reuse-training and a new candidate search")
     if args.expanded and args.from_candidates:
         parser.error("Expanded runs have no compatible legacy holdout controls. Use --reuse-training.")
     if args.baseline_only and (not args.expanded or args.reuse_training or args.candidates_only or
@@ -1717,6 +1821,10 @@ def main():
         name = args.run_name or ("candidate-check" if args.candidates_only else "success-aware")
     require(re.fullmatch(r"[A-Za-z0-9_-]+", name), "Invalid run name")
     trial = Trial(source, load(), output=runs / name, expanded_target=args.expanded)
+    trial.preserve_success = args.preserve_success
+    trial.separate_repair = args.separate_repair
+    trial.require_witness = args.require_witness
+    trial.defect_first = args.defect_first
     saved = exp.PILOT / "api-baseline"
     if not args.expanded and not args.candidates_only and saved.exists():
         trial.attach_controls(saved, exp.PILOT / "replication")

@@ -151,13 +151,13 @@ class PolicyTests(unittest.TestCase):
     @patch("specforge.benchmark.run_suite", return_value={"state":"pass"})
     def test_proposal_only_after_pass(self, suite, output, save, runner, ask, records, listing):
         ask.return_value = (dict(rule="COMMON-01", trigger="empty input reaches an index access",
-                                 contrast="the input may be empty", reason="repeat"), {})
+                                 contrast="a guard prevents the index access", reason="repeat"), {})
         workflows.improve({}, self.cfg)
         payload = json.loads(base64.b64decode(output.call_args.args[1]))
         self.assertEqual(payload["report"]["state"], "pass")
         base, candidate, _ = runner.call_args.args
-        self.assertIn("violation if empty input reaches an index access", candidate[core.REVIEW])
-        self.assertIn("insufficient alone if the input may be empty", candidate[core.REVIEW])
+        self.assertIn("violation only when empty input reaches an index access", candidate[core.REVIEW])
+        self.assertIn("no violation on this ground when a guard prevents the index access", candidate[core.REVIEW])
         self.assertEqual(sum(line.startswith("- ") for line in candidate[core.REVIEW].splitlines()), 5)
         self.assertEqual(base[core.RULES], candidate[core.RULES])
         self.assertEqual(payload["change"]["content"], candidate[core.REVIEW])
