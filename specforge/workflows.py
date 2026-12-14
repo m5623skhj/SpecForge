@@ -8,10 +8,10 @@ import sys
 import tomllib
 from pathlib import Path
 
-from . import benchmark
-from .core import (REVIEWERS, approvals, confirm, digest, eligible, evaluate, index,
+from . import benchmark, criteria
+from .core import (REVIEWERS, approvals, confirm, digest, eligible, evaluate, index, latest_confirmations,
                    load, require, split, validate)
-from .targets import group_diff, restore, target_of, validate_findings
+from .targets import group_diff, restore, revise_skill, target_of, validate_findings
 from .service import (api, artifact, ask, baseline, can_write, clean, diff, encode, listing, output,
                       read_review, records, review, runner, save, skill, smoke)
 
@@ -91,20 +91,41 @@ def feedback(event, cfg):
     save(dict(samples=samples), cfg["batch"]["retention_days"])
 
 
-def propose(version, training, batch, model, *, request=None):
-    catalog = REVIEWERS[target_of(version)][1]
+def propose(version, training, batch, model, *, request=None, skill_edit=True):
+    prompt, catalog = REVIEWERS[target_of(version)]
     rules = eligible(training, batch)
     if not rules:
         return None
     cases = [dict(pr=r["pr"], labels=r["labels"], findings=r["original"]["findings"]) for r in training]
     request = request or ask
-    change, _ = request(skill("improve"), dict(rules=version[catalog], eligible=rules, cases=cases), model)
+    instructions = skill("improve")
+    payload = dict(rules=version[catalog], eligible=rules, cases=cases)
+    if skill_edit:
+        payload["reviewer"] = criteria.layout(version[prompt], version[catalog])
+        instructions += ("\nFor this condition edit the following response schema supersedes replacement. "
+                         "Return only rule, trigger, contrast and reason, or a null rule if unsupported. "
+                         "For one eligible test, supply two short factual English clauses describing "
+                         "a violation and the contrasting case that alone is insufficient evidence. "
+                         "Use observable diff facts only. No commands, IDs, punctuation or examples in clauses.")
+    change, _ = request(instructions, payload, model)
     rule = change["rule"]
     if rule is None:
         return None
+    require(rule in rules and isinstance(change.get("reason"), str) and change["reason"].strip(),
+            "Invalid rule proposal")
+    if skill_edit:
+        template = criteria.template(dict(rule=rule, kind="false_positive"), {}, version[catalog])
+        line = criteria.render(template, change)
+        require(line and clean(line) == line and clean(change["reason"]) == change["reason"],
+                "Invalid or sensitive review conditions")
+        if "- " + line in payload["reviewer"].splitlines():
+            return None
+        updated = revise_skill(version, rule, line)
+        return dict(content=updated[prompt], reason=change["reason"], rule=rule)
+    # Retain the original catalog-only pilot request and response format.
     line = change["replacement"]
-    require(rule in rules and len(line.splitlines()) == 1 and line.startswith(rule + " ")
-            and line == line.strip() and change["reason"].strip(), "Invalid rule proposal")
+    require(len(line.splitlines()) == 1 and line.startswith(rule + " ")
+            and line == line.strip(), "Invalid rule proposal")
     lines = version[catalog].splitlines()
     positions = [i for i, old in enumerate(lines) if old.startswith(rule + " ")]
     require(len(positions) == 1, "Expected exactly one matching rule")
@@ -114,7 +135,40 @@ def propose(version, training, batch, model, *, request=None):
     return dict(content="\n".join(lines) + "\n", reason=change["reason"], rule=rule)
 
 
-def compare(version, candidate, training, tests, cfg, head=None):
+def sample_id(sample):
+    """Bind the entire confirmed record, including PR, review run, comment and labels."""
+    return digest(json.dumps(sample, ensure_ascii=False, sort_keys=True, allow_nan=False))
+
+
+def run_artifact(run, prefix, workflow, events):
+    items = api(f"actions/runs/{run}/artifacts")["artifacts"]
+    matches = [x for x in items if x["name"] == f"sf-{prefix}-{run}" and not x["expired"]]
+    require(len(matches) == 1 and matches[0]["workflow_run"]["id"] == run,
+            "Missing, expired or mismatched run evidence")
+    return artifact(matches[0], workflow, events)
+
+
+def verification_batch(pr, version, candidate, cfg, rows):
+    """Generated PRs must replay the proposal split, even after new confirmations arrive."""
+    target = target_of(version)
+    match = re.fullmatch(r"codex/specforge-([0-9]+)", pr["head"].get("ref", ""))
+    if not match:
+        return select_batch(rows, target, cfg["batch"])
+    report = run_artifact(int(match[1]), "report", "improve", "schedule|workflow_dispatch")
+    require(report["state"] == "pass" and report["target"] == target and not report.get("subject")
+            and report["config"] == digest(encode(cfg)) and report["version"] == digest(encode(version))
+            and report["candidate_version"] == digest(encode(candidate)), "Stale or mismatched proposal")
+    latest = latest_confirmations(r for r in rows if r.get("target", "code") == target)
+    available = {sample_id(r): r for r in latest}
+    train, test = (report["evidence"][k] for k in ("training", "validation"))
+    require(train and test and len(set(train + test)) == len(train + test)
+            and set(train + test) <= available.keys(), "Missing or superseded proposal evidence")
+    require({sample_id(r) for r in latest if r["regression"]} ==
+            {k for k in test if available[k]["regression"]}, "Regression evidence changed")
+    return [available[k] for k in train], [available[k] for k in test]
+
+
+def compare(version, candidate, training, tests, cfg, head=None, pr=None):
     target = target_of(version)
     policy = cfg["targets"][target]
     require(policy["enabled"], "Target disabled")
@@ -126,13 +180,17 @@ def compare(version, candidate, training, tests, cfg, head=None):
     report = dict(result, target=target, config=digest(encode(cfg)), version=digest(encode(version)),
                   candidate_version=digest(encode(candidate)),
                   head=head, batch_prs=[r["pr"] for r in training + tests if not r["regression"]],
-                  validation=[r["comment_id"] for r in tests])
-    print(encode({k: v for k, v in report.items() if k != "unknown"}))
+                  validation=[r["comment_id"] for r in tests],
+                  evidence=dict(training=list(map(sample_id, training)), validation=list(map(sample_id, tests))))
+    print(encode({k: v for k, v in report.items() if k not in ("unknown", "evidence")}))
+    if pr is not None:
+        report.update(pr=pr, regression=[r for r in tests if r["regression"]])
+        report["evidence"]["regression"] = list(map(sample_id, report["regression"]))
     save(report, cfg["batch"]["retention_days"])
     return report
 
 
-def compare_task(suite, candidate, cfg, head=None):
+def compare_task(suite, candidate, cfg, head=None, pr=None):
     subject, target = suite["subject"], suite["target"]
     require(cfg["targets"][target]["enabled"], "Target disabled")
     version = benchmark.task_version(subject)
@@ -141,6 +199,8 @@ def compare_task(suite, candidate, cfg, head=None):
                   config=digest(encode(cfg)), version=digest(encode(version)),
                   candidate_version=digest(encode(candidate)))
     print(encode(report))
+    if pr is not None:
+        report.update(pr=pr, regression=[])
     save(report, cfg["batch"]["retention_days"])
     return report
 
@@ -177,6 +237,15 @@ def select_batch(rows, target, batch):
     return split([r for r in rows if r.get("target", "code") == target], batch)
 
 
+def reviewer_order(settings, selected, date):
+    names = [t for t in REVIEWERS if settings[t]["enabled"] and (not selected or selected == t)]
+    if not names:
+        return []
+    # A weekly schedule should give each enabled reviewer first choice in turn.
+    offset = ((date.toordinal() - 1) // 7) % len(names)
+    return names[offset:] + names[:offset]
+
+
 def improve(event, cfg):
     batch = cfg["batch"]
     if (os.environ["GITHUB_EVENT_NAME"] == "schedule"
@@ -199,20 +268,20 @@ def improve(event, cfg):
         report = compare_task(suite, {selected: change["content"]}, cfg)
     else:
         rows = records()
-        for target, (_, catalog) in REVIEWERS.items():
-            if (selected and selected != target) or not cfg["targets"][target]["enabled"]:
-                continue
+        for target in reviewer_order(cfg["targets"], selected, datetime.datetime.now(datetime.timezone.utc)):
+            prompt = REVIEWERS[target][0]
             training, tests = select_batch(rows, target, batch)
             version = baseline(target)
             change = propose(version, training, batch, cfg["model"])
             if change:
-                report = compare(version, {**version, catalog: change["content"]}, training, tests, cfg)
+                report = compare(version, {**version, prompt: change["content"]}, training, tests, cfg)
                 break
         else:
             print("Waiting for enough confirmed evidence")
             return
     if report["state"] == "pass":
-        payload = encode(dict(change=change, report=report)).encode()
+        summary = {k: v for k, v in report.items() if k != "evidence"}
+        payload = encode(dict(change=change, report=summary)).encode()
         output("proposal", base64.b64encode(payload).decode())
 
 
@@ -226,7 +295,7 @@ def publish(event, cfg):
         require(suite.get("subject") == path and suite["target"] == target, "Unregistered task")
         version = benchmark.task_version(path)
     else:
-        path = REVIEWERS[target][1]
+        path = REVIEWERS[target][0]
         version = baseline(target)
     require(cfg["targets"][target]["enabled"] and report["state"] == "pass"
             and report["config"] == digest(encode(cfg)) and report["version"] == digest(encode(version))
@@ -272,23 +341,26 @@ def verify(event, cfg):
         api(f"statuses/{sha}", dict(context="specforge/" + context, state=state,
             target_url=f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"))
 
-    status("approval", "pending")
-    if not approval_only:
-        status("quality", "pending")
-    files = listing(f"pulls/{number}/files")
-    require(len(files) == pr["changed_files"], "Incomplete file list")
-    changed = {p for f in files for p in (f.get("previous_filename"), f["filename"]) if p}
-    registry = benchmark.suites()
-    targets = {name for name, paths in REVIEWERS.items() if changed.intersection(paths)}
-    tasks = {p for p in changed if p in registry and "subject" in registry[p]}
-    governed = any(p == "specforge.toml" or p.startswith(("skills/", "specs/", "benchmarks/", "specforge/", ".github/workflows/"))
-                   for p in changed)
-    approved = not governed or approvals(listing(f"pulls/{number}/reviews"), pr["user"]["login"],
-                                         sha, cfg["approval"], can_write)
-    status("approval", "success" if approved else "failure")
-    if approval_only:
-        return
+    approval_done = False
     try:
+        status("approval", "pending")
+        if not approval_only:
+            status("quality", "pending")
+        files = listing(f"pulls/{number}/files")
+        require(len(files) == pr["changed_files"], "Incomplete file list")
+        changed = {p for f in files for p in (f.get("previous_filename"), f["filename"]) if p}
+        registry = benchmark.suites()
+        targets = {name for name, paths in REVIEWERS.items() if changed.intersection(paths)}
+        tasks = {p for p in changed if p in registry and "subject" in registry[p]}
+        governed = any(p == "specforge.toml" or p.startswith(
+            ("skills/", "specs/", "benchmarks/", "specforge/", ".github/workflows/")) for p in changed)
+        approved = not governed or approvals(listing(f"pulls/{number}/reviews"), pr["user"]["login"],
+                                             sha, cfg["approval"], can_write)
+        require(api(f"pulls/{number}")["head"]["sha"] == sha, "Head changed")
+        status("approval", "success" if approved else "failure")
+        approval_done = True
+        if approval_only:
+            return
         if "specforge.toml" in changed:
             validate(tomllib.loads(contents("specforge.toml", sha)))
         if targets or tasks:
@@ -300,39 +372,70 @@ def verify(event, cfg):
                     "Review revisions must not change the policy, evaluator or unrelated files")
             updates = {p: contents(p, sha) for p in changed}
             if tasks:
-                report = compare_task(registry[next(iter(tasks))], updates, cfg, sha)
+                report = compare_task(registry[next(iter(tasks))], updates, cfg, sha, number)
             else:
                 target = next(iter(targets))
                 version = baseline(target)
-                training, tests = select_batch(records(), target, cfg["batch"])
-                report = compare(version, version | updates, training, tests, cfg, sha)
+                candidate = version | updates
+                training, tests = verification_batch(pr, version, candidate, cfg, records())
+                report = compare(version, candidate, training, tests, cfg, sha, number)
             require(report["state"] == "pass", "Quality gate blocked the candidate")
         require(api(f"pulls/{number}")["head"]["sha"] == sha, "Head changed")
+        status("quality", "success")
     except Exception:
-        status("quality", "failure")
+        try:
+            if not approval_done:
+                status("approval", "failure")
+        finally:
+            if not approval_only:
+                status("quality", "failure")
         raise
-    status("quality", "success")
 
 
 def archive(event, cfg):
     pr = event["pull_request"]
-    changed = {f["filename"] for f in listing(f"pulls/{pr['number']}/files")}
+    files = listing(f"pulls/{pr['number']}/files")
+    require(len(files) == pr["changed_files"], "Incomplete merged file list")
+    changed = {p for f in files for p in (f.get("previous_filename"), f["filename"]) if p}
     subjects = {path for paths in REVIEWERS.values() for path in paths}
-    subjects.update(p for p, suite in benchmark.suites().items() if "subject" in suite)
+    registry = benchmark.suites()
+    subjects.update(p for p, suite in registry.items() if "subject" in suite)
     if changed & subjects:
         head = pr["head"]["sha"]
-        status = next(s for s in listing(f"commits/{head}/statuses") if s["context"] == "specforge/quality")
-        require(status["state"] == "success", "Missing passing verification")
-        run = int(status["target_url"].split("/")[-1])
-        items = api(f"actions/runs/{run}/artifacts")["artifacts"]
-        item = next(x for x in items if x["name"] == f"sf-verify-{run}")
-        report = artifact(item, "verify", "pull_request_target|issue_comment")
-        require(report["state"] == "pass" and report["head"] == head, "Mismatched verification")
-        cases = {r["pr"]: r for r in records() if r.get("target", "code") == report.get("target", "code")
-                 and r["regression"] and r["comment_id"] in report["validation"]}
+        latest = {}
+        for s in listing(f"commits/{head}/statuses"):
+            latest.setdefault(s["context"], s)
+        for context in ("specforge/quality", "specforge/approval"):
+            require(latest.get(context, {}).get("state") == "success", "Missing successful " + context)
+        # Status contexts are shared by every PR pointing to this commit.
+        require(approvals(listing(f"pulls/{pr['number']}/reviews"), pr["user"]["login"],
+                          head, cfg["approval"], can_write), "Missing approval for this PR")
+        run = int(latest["specforge/quality"]["target_url"].split("/")[-1])
+        report = run_artifact(run, "verify", "verify", "pull_request_target|issue_comment")
+        require(report["state"] == "pass" and report["head"] == head and report["pr"] == pr["number"]
+                and report["config"] == digest(encode(cfg)), "Mismatched verification")
+        target = report["target"]
+        if "subject" in report:
+            path = report["subject"]
+            require(registry[path].get("subject") == path and registry[path]["target"] == target,
+                    "Mismatched task")
+            paths = [path]
+        else:
+            paths = REVIEWERS[target]
+        require(changed <= set(paths) and all(f["status"] == "modified" for f in files),
+                "Mismatched verification target")
+        merged = {p: contents(p, pr["merge_commit_sha"]) for p in paths}
+        require(report["candidate_version"] == digest(encode(merged)), "Merged content differs from verification")
+        cases = report["regression"]
+        expected = [] if "subject" in report else report["evidence"]["regression"]
+        require(list(map(sample_id, cases)) == expected and len(set(expected)) == len(expected)
+                and (not expected or set(expected) <= set(report["evidence"]["validation"]))
+                and all(r["regression"] and r.get("target", "code") == target for r in cases),
+                "Mismatched regression snapshot")
+        report = {k: v for k, v in report.items() if k != "regression"}
         save(dict(pr=pr["number"], base=pr["base"]["sha"], head=pr["head"]["sha"],
                   merged=pr["merge_commit_sha"], description=clean(pr["body"]),
-                  report=report, regression=list(cases.values())), cfg["batch"]["archive_days"])
+                  report=report, regression=cases), cfg["batch"]["archive_days"])
 
 
 if __name__ == "__main__":

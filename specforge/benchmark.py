@@ -125,12 +125,11 @@ def run_suite(suite, version, cfg, candidate=None):
         failed.append("regressions")
     if candidate is not None:
         require(old["models"] == new["models"], "Different model snapshots in benchmark")
-        if "subject" in suite:
-            if new["percent"] - old["percent"] < quality["min_task_gain_pp"]:
-                failed.append("task_gain")
-            for field, limit in (("cost", "max_cost_growth_percent"), ("seconds", "max_time_growth_percent")):
-                if new[field] > old[field] * (1 + quality[limit] / 100) + 1e-12:
-                    failed.append(field)
+        if "subject" in suite and new["percent"] - old["percent"] < quality["min_task_gain_pp"]:
+            failed.append("task_gain")
+        for field, limit in (("cost", "max_cost_growth_percent"), ("seconds", "max_time_growth_percent")):
+            if new[field] > old[field] * (1 + quality[limit] / 100) + 1e-12:
+                failed.append(field)
     return dict(state="fail" if failed else "pass", failed=failed, regressions=lost,
                 fixture=digest(service.encode(suite)), baseline=old, candidate=new if candidate else None)
 

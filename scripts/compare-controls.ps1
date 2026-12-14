@@ -1,5 +1,7 @@
 param(
     [string]$Python = "python",
+    [switch]$Remedies,
+    [switch]$VerifyRemedies,
     [switch]$Live
 )
 
@@ -8,7 +10,11 @@ $previousKey = $env:OPENAI_API_KEY
 $secret = $null
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 try {
-    $arguments = @("-B", "-X", "utf8", "-m", "specforge.control_comparison")
+    if ($Remedies -and $VerifyRemedies) { throw "Choose one comparison mode." }
+    $module = if ($VerifyRemedies) { "specforge.contract_verification" }
+              elseif ($Remedies) { "specforge.remedy_comparison" }
+              else { "specforge.control_comparison" }
+    $arguments = @("-B", "-X", "utf8", "-m", $module)
     if ($Live) {
         # The local file is a Windows DPAPI SecureString, never a bearer token.
         $stored = (Get-Content -LiteralPath ".specforge/openai.key" -Raw).Trim()

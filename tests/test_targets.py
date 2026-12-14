@@ -68,7 +68,7 @@ class TargetTests(unittest.TestCase):
         listing.side_effect = [[dict(filename=path, status="modified")], []]
         workflows.verify(dict(number=7), self.cfg)
         contents.assert_called_once_with(path, "abc")
-        compare.assert_called_once_with(self.suites[path], {path: "updated instructions"}, self.cfg, "abc")
+        compare.assert_called_once_with(self.suites[path], {path: "updated instructions"}, self.cfg, "abc", 7)
         statuses = [c.args[1] for c in api.call_args_list if c.args[0] == "statuses/abc"]
         self.assertEqual([(x["context"], x["state"]) for x in statuses[-2:]],
                          [("specforge/approval", "failure"), ("specforge/quality", "success")])
@@ -181,7 +181,10 @@ class TargetTests(unittest.TestCase):
         version = service.baseline("specification")
         training = [dict(pr=i, labels=[dict(rule="SPEC-002", verdict="false")], original=dict(findings=[]))
                     for i in range(2)]
-        ask.return_value = (dict(rule="SPEC-002", replacement="SPEC-002 Check endpoints.", reason="evidence"), {})
+        ask.return_value = (dict(rule="SPEC-002", trigger="two ranges overlap at an endpoint",
+                                 contrast="an endpoint belongs to one range", reason="evidence"), {})
         change = workflows.propose(version, training, dict(min_evidence_prs=2), self.cfg["model"])
-        self.assertIn("SPEC-002 Check endpoints.", change["content"])
+        self.assertIn("- SPEC-002 |", change["content"])
+        self.assertIn("violation if two ranges overlap at an endpoint", change["content"])
+        self.assertEqual(change["content"].count("- SPEC-"), 5)
         self.assertNotIn("COMMON-01", change["content"])

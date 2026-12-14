@@ -31,10 +31,11 @@ def oracle(row, supplement):
     return [ref | d for ref, d in zip(gold["findings"], defects)]
 
 
-def blind(row, refs, reviews, forbidden):
+def blind(row, refs, reviews, forbidden, *, run=None):
     # Mix findings across arms. Keep the lookup and all rule/line/severity metadata local.
     lookup = [(arm, j) for arm in reviews for j in range(len(reviews[arm]["findings"]))]
-    lookup.sort(key=lambda pair: digest(encode([row["sha256"], pair])))
+    seed = [row["sha256"]] if run is None else [row["sha256"], run]
+    lookup.sort(key=lambda pair: digest(encode([*seed, pair])))
     findings = []
     for i, (arm, j) in enumerate(lookup):
         item = reviews[arm]["findings"][j]
@@ -146,7 +147,7 @@ def remedy_risks(findings, decisions, p1):
     return risks
 
 
-def score(refs, findings, decisions, weights):
+def score(refs, findings, decisions, weights, *, frozen_points=None):
     require(len(findings) == len(decisions), "Incomplete review")
     points, flags, used = {}, set(), set()
     for i, (x, d) in enumerate(zip(findings, decisions)):
@@ -161,6 +162,11 @@ def score(refs, findings, decisions, weights):
             continue
         ref = refs[int(match[1:])]
         identity = ref["defect_id"]
+        # A fix-only comparison cannot move credit to a duplicate with a better fix.
+        # Its risk flags above still count.
+        if frozen_points is not None and frozen_points[identity]["index"] != i:
+            flags.add("duplicate")
+            continue
         scores = {name: weights[name] * d[name] / 2 for name in RATINGS}
         scores.update(detection=weights["detection"], severity=weights["severity"] * (ref["severity"] == x["severity"]),
                       location=weights["location"] * located(x, ref), rule=weights["rule"] * (ref["rule"] == x["rule"]))

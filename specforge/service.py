@@ -126,7 +126,7 @@ def ask(instructions, payload, model):
         "https://api.openai.com/v1/chat/completions",
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
         data=encode(dict(model=model["name"], store=False, max_completion_tokens=model["max_completion_tokens"],
-                         response_format={"type": "json_object"}, **options,
+                         response_format=model.get("_response_format", {"type": "json_object"}), **options,
                          messages=[dict(role="system", content=instructions),
                                    dict(role="user", content=body)])).encode())
     start = time.monotonic()

@@ -82,6 +82,16 @@ stop_after_no_progress = 2
 max_calls = 300
 max_usd = 1.40
 
+# 후보 생성 전 같은 기본 스킬의 최근 실행에서 반복된 오류를 선별합니다.
+[improvement.selection]
+window_runs = 3
+required_runs = 3
+
+# v8은 허용된 전략 중 실패 이력과 오류 유형에 따라 max_candidates 이내에서 선택합니다.
+[improvement.exploration]
+methods = ["evidence", "counterexample", "decision_tree", "sequence", "example", "minimal", "prune"]
+duplicate_overlap_percent = 55  # 적용·대조 조건 모두 이 단어 유사도 이상이면 중복으로 간주합니다.
+
 # 별도 데이터로 수행하는 반복 검증. 이전 실험 한도와 분리합니다.
 [improvement.replication]
 initial_runs = 3

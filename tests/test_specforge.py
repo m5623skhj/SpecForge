@@ -150,10 +150,17 @@ class PolicyTests(unittest.TestCase):
     @patch("specforge.workflows.output")
     @patch("specforge.benchmark.run_suite", return_value={"state":"pass"})
     def test_proposal_only_after_pass(self, suite, output, save, runner, ask, records, listing):
-        ask.return_value = (dict(rule="COMMON-01", replacement="COMMON-01 Check empty input.", reason="repeat"), {})
+        ask.return_value = (dict(rule="COMMON-01", trigger="empty input reaches an index access",
+                                 contrast="the input may be empty", reason="repeat"), {})
         workflows.improve({}, self.cfg)
         payload = json.loads(base64.b64decode(output.call_args.args[1]))
         self.assertEqual(payload["report"]["state"], "pass")
+        base, candidate, _ = runner.call_args.args
+        self.assertIn("violation if empty input reaches an index access", candidate[core.REVIEW])
+        self.assertIn("insufficient alone if the input may be empty", candidate[core.REVIEW])
+        self.assertEqual(sum(line.startswith("- ") for line in candidate[core.REVIEW].splitlines()), 5)
+        self.assertEqual(base[core.RULES], candidate[core.RULES])
+        self.assertEqual(payload["change"]["content"], candidate[core.REVIEW])
         train = ask.call_args.args[1]["cases"]
         self.assertFalse({x["pr"] for x in train} & set(payload["report"]["validation"]))
         self.q["min_f1_gain_pp"] = 51
@@ -163,9 +170,11 @@ class PolicyTests(unittest.TestCase):
 
     @patch("specforge.workflows.ask")
     def test_no_multiline_patch(self, ask):
-        ask.return_value = (dict(rule="COMMON-01", replacement="COMMON-01 a\nextra", reason="r"), {})
-        with self.assertRaises(ValueError):
-            workflows.propose(service.baseline(), [case(1), case(2)], self.batch, self.cfg["model"])
+        for edit in (dict(replacement="COMMON-01 Check bounds."), dict(trigger="a\nextra", contrast="b"),
+                     dict(trigger="the call fails", contrast="only COMMON-02 applies")):
+            ask.return_value = (dict(rule="COMMON-01", reason="r", **edit), {})
+            with self.assertRaises(ValueError):
+                workflows.propose(service.baseline(), [case(1), case(2)], self.batch, self.cfg["model"])
 
     @patch.dict(os.environ, GITHUB_REPOSITORY="org/repo", GITHUB_SERVER_URL="https://github.com",
                 GITHUB_RUN_ID="123")
@@ -186,10 +195,10 @@ class PolicyTests(unittest.TestCase):
 
     @patch.dict(os.environ, GITHUB_SHA="main-sha", GITHUB_RUN_ID="77")
     @patch("specforge.workflows.api")
-    def test_publish_validated_rules_only(self, api):
+    def test_publish_validated_skill_only(self, api):
         event = dict(repository=dict(default_branch="main"))
         version = service.baseline()
-        candidate = {**version, core.RULES: "changed"}
+        candidate = {**version, core.REVIEW: "changed"}
         data = dict(change=dict(content="changed", reason="confirmed"), report=dict(
             state="pass", target="code", version=core.digest(service.encode(version)),
             config=core.digest(service.encode(self.cfg)),
@@ -204,7 +213,7 @@ class PolicyTests(unittest.TestCase):
         data["change"]["content"] = "changed"
         api.side_effect = [dict(commit=dict(sha="main-sha")), dict(sha="file"), {}, {}, {}]
         submit()
-        self.assertEqual(api.call_args_list[-2].args[0], "contents/" + core.RULES)
+        self.assertEqual(api.call_args_list[-2].args[0], "contents/" + core.REVIEW)
         self.assertEqual(api.call_args.args[0], "pulls")
         self.assertTrue(api.call_args.args[1]["draft"])
 

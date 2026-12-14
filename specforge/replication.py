@@ -188,7 +188,7 @@ def objective(entry, refs, cluster):
         return int(not any(f["rule"] == rule for f in findings)), 1
     total = hits = 0
     for j, ref in enumerate(refs):
-        if ref["rule"] != rule:
+        if ref["rule"] != rule and not (kind == "remedy" and rule is None):
             continue
         total += 1
         point = entry["score"]["points"].get(ref["defect_id"])

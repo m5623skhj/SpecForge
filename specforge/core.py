@@ -5,6 +5,8 @@ import tomllib
 from collections import Counter
 from pathlib import Path
 
+from .exploration import METHODS
+
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / "skills"
 RULES = "skills/review/rules.md"
@@ -67,6 +69,11 @@ def validate(cfg):
                             validation_percent=number(1, 99, True), holdout_percent=number(1, 99, True),
                             min_target_error_reduction_percent=number(0, 100), max_regressions=count,
                             stop_after_no_progress=positive, max_calls=positive, max_usd=number(0),
+                            selection=fields(dict(window_runs=number(2, integer=True),
+                                                  required_runs=number(2, integer=True))),
+                            exploration=fields(dict(duplicate_overlap_percent=number(1, 100),
+                                                    methods=lambda v: bool(v) and unique_list(
+                                                        lambda m: isinstance(m, str) and m in METHODS)(v))),
                             replication=fields(dict(initial_runs=number(2, integer=True), max_runs=positive,
                                                     min_groups=positive, min_gain_pp=number(0, 100),
                                                     max_rechecks=count, max_calls=positive, max_usd=number(0),
@@ -104,6 +111,8 @@ def validate(cfg):
                 require(check(data[k]), f"Invalid {parent}.{k}")
     users = [u.lower() for u in cfg["approval"]["reviewers"]]
     improvement = cfg["improvement"]
+    selection = improvement["selection"]
+    require(selection["required_runs"] <= selection["window_runs"], "Invalid selection run range")
     repeated = improvement["replication"]
     require(repeated["initial_runs"] <= repeated["max_runs"], "Invalid replication run range")
     require(improvement["validation_percent"] + improvement["holdout_percent"] < 100,
@@ -124,13 +133,20 @@ def holdout_size(n, batch):
     return max(1, min(n - 1, (n * batch["validation_percent"] + 50) // 100))
 
 
-def split(records, batch):
-    """Newest confirmation per PR wins. Reserve explicit regressions outside training."""
+def latest_confirmations(records):
+    """A later confirmation must also move its PR to the latest position."""
     by_pr = {}
-    for r in sorted(records, key=lambda r: r["comment_id"]):
-        by_pr[r["pr"]] = r
-    fixed = [r for r in by_pr.values() if r["regression"]]
-    pool = [r for r in by_pr.values() if not r["regression"] and
+    for r in records:
+        if r["pr"] not in by_pr or r["comment_id"] > by_pr[r["pr"]]["comment_id"]:
+            by_pr[r["pr"]] = r
+    return sorted(by_pr.values(), key=lambda r: r["comment_id"])
+
+
+def split(records, batch):
+    """Reserve explicit regressions outside training."""
+    latest = latest_confirmations(records)
+    fixed = [r for r in latest if r["regression"]]
+    pool = [r for r in latest if not r["regression"] and
             (not r["labels"] or any(x["verdict"] not in ("deferred", "uncertain") for x in r["labels"]))]
     if len(pool) < batch["min_prs"]:
         return [], []
@@ -224,9 +240,10 @@ def evaluate(cases, quality, run):
                 hits = {k for k in items if k in t and t[k]["verdict"] not in ("deferred", "uncertain")}
                 counts.update(tp=len(hits & p), fp=len(hits - p), fn=len(p - hits), runs=1,
                               cost=result["cost"], seconds=result["seconds"])
-                found.append((hits, {k for k in hits - p if items[k]["severity"] == "P1"}))
+                found.append((hits, {k for k in hits - p if items[k]["severity"] == "P1"},
+                              {k for k in hits & p1 if items[k]["severity"] == "P1"}))
             old, new = found
-            misses.update((case["pr"], k) for k in (old[0] - new[0]) & p1)
+            misses.update((case["pr"], k) for k in ((old[0] - new[0]) & p1) | (old[2] - new[2]))
             false.update((case["pr"], k) for k in new[1] - old[1])
         if unknown:
             return {"state": "manual", "reason": "Unconfirmed findings", "unknown": unknown}

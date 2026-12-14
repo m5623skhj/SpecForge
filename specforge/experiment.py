@@ -139,12 +139,16 @@ class Budget:
         if self.costs is None:
             self.costs = {p: read(p)["cost"] for p in self.directory.glob("*.json")}
 
+    @staticmethod
+    def reservation(instructions, payload, model):
+        # One token per UTF-8 byte plus room for message framing, no caching discount.
+        size = len(instructions.encode()) + len(service.encode(service.clean(payload)).encode()) + 128
+        return (size * model["input_price"] + model["max_completion_tokens"] * model["output_price"]) / 1e6
+
     def call(self, name, instructions, payload, model):
         file = self.directory / f"{name}.json"
         fingerprint = digest(service.encode([instructions, payload, model]))
-        # One token per UTF-8 byte plus room for message framing, no caching discount.
-        size = len(instructions.encode()) + len(service.encode(service.clean(payload)).encode()) + 128
-        reserve = (size * model["input_price"] + model["max_completion_tokens"] * model["output_price"]) / 1e6
+        reserve = self.reservation(instructions, payload, model)
         with self.lock:
             if file.exists():
                 record = read(file)
@@ -223,7 +227,8 @@ def run(root, cfg, rows):
                 snapshots.add(result["model"])
                 require(len(snapshots) == 1, "Different model versions")
                 training.append(training_record(row, result["findings"]))
-        change = workflows.propose(initial, training, cfg["batch"], model,
+        # Preserve the original pilot's frozen rule-catalog experiment and request fingerprints.
+        change = workflows.propose(initial, training, cfg["batch"], model, skill_edit=False,
                                    request=lambda *args: budget.call("improve-" + target, *args))
         candidate = initial | {catalog: change["content"]} if change else initial
         versions[target] = {"A": {prompt: BASIC, catalog: TAXONOMY[target]}, "B": initial, "D": candidate}
