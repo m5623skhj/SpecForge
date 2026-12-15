@@ -69,7 +69,7 @@ def target_of(version):
     return matches[0]
 
 
-def revise_skill(base, rule, line):
+def revise_skill(base, rule, line, *, include_guidance=True):
     """Change one review criterion in a copy, preserving the catalog and output contract."""
     prompt, catalog = REVIEWERS[target_of(base)]
     require(isinstance(line, str) and line.startswith(rule + " ") and line.strip() == line
@@ -77,8 +77,8 @@ def revise_skill(base, rule, line):
             and sum(x.startswith(rule + " ") for x in base[catalog].splitlines()) == 1,
             "Expected one new criterion for a registered rule")
     body = base[prompt]
-    if line.startswith(rule + " | ") or criteria.HEADER in body:
-        body = criteria.layout(body, base[catalog])
+    if line.startswith(rule + " | ") or criteria.HEADER in body or not include_guidance:
+        body = criteria.layout(body, base[catalog], include_guidance=include_guidance)
         criteria.validate_row(line, rule, criteria.catalog_tests(base[catalog])[rule])
     marker = "## Review criteria\n"
     head, section, tail = body.partition(marker)

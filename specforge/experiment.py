@@ -143,7 +143,7 @@ class Budget:
     def reservation(instructions, payload, model):
         # One token per UTF-8 byte plus room for message framing, no caching discount.
         size = len(instructions.encode()) + len(service.encode(service.clean(payload)).encode()) + 128
-        if "numeric_scope" in payload:
+        if "_response_format" in model:
             size += len(service.encode(model["_response_format"]).encode())
         return (size * model["input_price"] + model["max_completion_tokens"] * model["output_price"]) / 1e6
 

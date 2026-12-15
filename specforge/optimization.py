@@ -708,13 +708,17 @@ class Trial:
                          screening=check["reason"])
         return candidates
 
-    def candidate_skill(self, base, rule, line):
+    def candidate_skill(self, base, rule, line, *, include_guidance=True, check_alternatives=False,
+                        classify_contract=False):
         if self.require_witness or (self.defect_first and correction.is_witness_row(line)):
             line = correction.with_witness(line)
-        version = revise_skill(base, rule, line)
+        version = revise_skill(base, rule, line, include_guidance=include_guidance)
         if self.separate_repair or self.require_witness or self.defect_first:
             prompt = REVIEWERS[target_of(version)][0]
             version[prompt] = criteria.separate_repair(version[prompt], defect_first=self.defect_first)
+        if check_alternatives or classify_contract:
+            prompt = REVIEWERS[target_of(version)][0]
+            version[prompt] = criteria.check_alternatives(version[prompt], classify_contract=classify_contract)
         portable.changes(base, version)
         return version
 
