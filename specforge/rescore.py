@@ -82,15 +82,14 @@ def prepare(root, cfg):
         if row["split"] == "training":
             continue
         reviews = {}
-        prompt, catalog = REVIEWERS[target]
         for arm in scoring.ARM_NAMES:
             source = "B" if arm == "D" and not frozen["changes"][target] else arm
             record = read(root / "ledger" / f"{source}-{cid}.json")
             version = frozen["versions"][target][source]
-            payload = dict(rules=version[catalog], diff=row["text"])
-            require(digest(encode([version[prompt], payload, model])) == record["fingerprint"],
+            request = service.review_request(version, row["text"], model)
+            require(digest(encode([request.instructions, request.payload, request.model])) == record["fingerprint"],
                     "Original request mismatch")
-            reviews[arm] = dict(record["stats"], findings=exp.parse_findings(record["answer"]))
+            reviews[arm] = dict(record["stats"], findings=exp.parse_findings(request.complete(record["answer"])))
         payload, lookup = scoring.blind(row, refs, reviews, oracle["forbidden_claims"])
         cases.append(dict(id=cid, stage=row["split"], target=target, refs=refs, reviews=reviews,
                           payload=service.clean(payload), lookup=lookup))
@@ -194,6 +193,7 @@ def run(root, cfg, live=False, human=None, controls_only=False):
             selected = [r for r in outcomes if target in ("all", r["target"])]
             quality = cfg["quality"] | cfg["targets"].get(target, {}).get("quality", {})
             tables[target] = scoring.compare(selected, policy["quality"], quality)
+            tables[target]["quality_v2"] = scoring.quality_report(selected, scoring.ARM_NAMES, policy)
         report["stages"][stage] = tables
         write(directory / f"{stage}-details.json", outcomes)
         print(stage, encode(tables["all"]))

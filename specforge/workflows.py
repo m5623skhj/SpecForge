@@ -8,7 +8,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from . import benchmark, correction, criteria
+from . import benchmark, correction, criteria, portable
 from .core import (REVIEWERS, approvals, confirm, digest, eligible, evaluate, index, latest_confirmations,
                    load, require, split, validate)
 from .targets import group_diff, restore, revise_skill, target_of, validate_findings
@@ -30,6 +30,7 @@ def collect(event, cfg):
     samples = []
     for target, files in group_diff(patch, cfg["targets"]).items():
         version = baseline(target)
+        portable.check(version)
         section = "".join(files.values())
         result = review(version, section, cfg["model"])
         rules = version[REVIEWERS[target][1]]
@@ -185,13 +186,20 @@ def compare(version, candidate, training, tests, cfg, head=None, pr=None):
     target = target_of(version)
     policy = cfg["targets"][target]
     require(policy["enabled"], "Target disabled")
+    changed = portable.changes(version, candidate)
+    for field in ("pr", "diff_hash"):
+        used = {row[field] for row in training if row.get(field) is not None}
+        require(not any(row.get(field) in used for row in tests),
+                "Training PR or diff reused for validation")
+    for reviewer in (version, candidate):
+        portable.prepare(reviewer, "", cfg["model"])
     result = evaluate(tests, cfg["quality"] | policy.get("quality", {}), runner(version, candidate, cfg["model"]))
     if result["state"] == "pass":
         suite = benchmark.suites()[target]
         result["benchmark"] = benchmark.run_suite(suite, version, cfg, candidate)
         result["state"] = result["benchmark"]["state"]
-    report = dict(result, target=target, config=digest(encode(cfg)), version=digest(encode(version)),
-                  candidate_version=digest(encode(candidate)),
+    report = dict(result, target=target, portable_files=changed, config=digest(encode(cfg)),
+                  version=digest(encode(version)), candidate_version=digest(encode(candidate)),
                   head=head, batch_prs=[r["pr"] for r in training + tests if not r["regression"]],
                   validation=[r["comment_id"] for r in tests],
                   evidence=dict(training=list(map(sample_id, training)), validation=list(map(sample_id, tests))))
@@ -310,6 +318,8 @@ def publish(event, cfg):
     else:
         path = REVIEWERS[target][0]
         version = baseline(target)
+        require(portable.changes(version, version | {path: change["content"]}) == [path],
+                "Expected a changed standalone reviewer")
     require(cfg["targets"][target]["enabled"] and report["state"] == "pass"
             and report["config"] == digest(encode(cfg)) and report["version"] == digest(encode(version))
             and report["candidate_version"] == digest(encode({**version, path: change["content"]})),

@@ -10,6 +10,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from . import boundaries, boundary_review, portable
 from .core import REVIEWERS, ROOT, SKILLS, digest, index, require
 from .targets import restore, target_of
 
@@ -162,9 +163,37 @@ def baseline(target="code"):
     return {path: (ROOT / path).read_text(encoding="utf-8") for path in REVIEWERS[target]}
 
 
+def review_payload(version, patch):
+    """Compute optional facts from the original diff before the single review request."""
+    target = target_of(version)
+    prompt, catalog = REVIEWERS[target]
+    payload = dict(rules=version[catalog], diff=patch)
+    checks = boundaries.enabled(version[prompt]) if target == "specification" else ()
+    if checks:
+        payload["boundary_checks"] = boundaries.analyze(redact(patch), checks)
+    return payload
+
+
+def review_request(version, patch, model):
+    target = target_of(version)
+    instructions = version[REVIEWERS[target][0]]
+    payload = review_payload(version, patch)
+    if target == "specification":
+        projected = boundaries.enabled(instructions, boundaries.PROJECTED)
+        checks = projected or boundaries.enabled(instructions, boundaries.ASSIGNED)
+        if checks:
+            return boundary_review.assign(instructions, payload, model, redact(patch), checks,
+                                          project=bool(projected))
+        if "boundary_checks" in payload:
+            return boundary_review.Request(instructions, payload, model)
+    instructions, payload = portable.prepare(version, patch, model)
+    return boundary_review.Request(instructions, payload, model)
+
+
 def review(version, patch, model):
-    prompt, catalog = REVIEWERS[target_of(version)]
-    response, stats = ask(version[prompt], dict(rules=version[catalog], diff=patch), model)
+    request = review_request(version, patch, model)
+    raw, stats = ask(request.instructions, request.payload, request.model)
+    response = request.complete(raw)
     findings = response["findings"]
     index(findings)
     return dict(stats, findings=findings)

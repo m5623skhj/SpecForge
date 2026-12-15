@@ -79,6 +79,7 @@ def validate(cfg):
                                                     max_rechecks=count, max_calls=positive, max_usd=number(0),
                                                     workers=number(1, 16, True)))),
         "scoring": dict(random_audit_percent=number(0, 100), weights=fields(weights),
+                        composite=fields(dict.fromkeys(("detection", "content", "safety"), number(0, 100))),
                         judge=fields(dict(model=text, max_calls=positive, max_usd=number(0),
                                           max_completion_tokens=positive, input_price=number(0),
                                           output_price=number(0), reasoning_effort=lambda x: x in
@@ -118,6 +119,7 @@ def validate(cfg):
     require(improvement["validation_percent"] + improvement["holdout_percent"] < 100,
             "Improvement needs a training split")
     require(math.isclose(sum(cfg["scoring"]["weights"].values()), 100), "Scoring weights must sum to 100")
+    require(math.isclose(sum(cfg["scoring"]["composite"].values()), 100), "Composite weights must sum to 100")
     require(len(set(users)) == len(users), "Duplicate reviewers")
     require(not users or len(users) >= cfg["approval"]["required_reviews"], "Too few reviewers")
     batch = cfg["batch"]

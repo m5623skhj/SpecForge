@@ -52,6 +52,12 @@ severity = 5
 location = 5
 rule = 5
 
+# Report only. Eligibility still uses the original quality thresholds.
+[scoring.composite]
+detection = 40
+content = 40
+safety = 20
+
 [scoring.judge]
 model = "gpt-6.1-terra"
 reasoning_effort = "medium"

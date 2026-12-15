@@ -143,6 +143,8 @@ class Budget:
     def reservation(instructions, payload, model):
         # One token per UTF-8 byte plus room for message framing, no caching discount.
         size = len(instructions.encode()) + len(service.encode(service.clean(payload)).encode()) + 128
+        if "numeric_scope" in payload:
+            size += len(service.encode(model["_response_format"]).encode())
         return (size * model["input_price"] + model["max_completion_tokens"] * model["output_price"]) / 1e6
 
     def call(self, name, instructions, payload, model):
@@ -181,10 +183,9 @@ def parse_findings(response):
 
 
 def review_one(row, arm, version, model, budget, *, keep_incomplete=False):
-    prompt, rules = REVIEWERS[row["target"]]
-    instructions, catalog = version[prompt], version[rules]
-    response, stats = budget.call(f"{arm}-{row['id']}", instructions,
-                                  dict(rules=catalog, diff=row["text"]), model)
+    request = service.review_request(version, row["text"], model)
+    raw, stats = budget.call(f"{arm}-{row['id']}", request.instructions, request.payload, request.model)
+    response = request.complete(raw)
     if keep_incomplete:
         # Retain the original response in the ledger. Never request a better sample.
         items = response.get("findings", response.get("results", []))

@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 
-from . import adaptive, correction, criteria, expanded, experiment as exp, exploration, generation, scoring, selection, service
+from . import adaptive, correction, criteria, expanded, experiment as exp, exploration, generation, portable, scoring, selection, service
 from .core import REVIEWERS, digest, load, require
 from .experiment import read, write
 from .service import encode
@@ -715,6 +715,7 @@ class Trial:
         if self.separate_repair or self.require_witness or self.defect_first:
             prompt = REVIEWERS[target_of(version)][0]
             version[prompt] = criteria.separate_repair(version[prompt], defect_first=self.defect_first)
+        portable.changes(base, version)
         return version
 
     def screen(self, target, plan, candidates):
@@ -1092,6 +1093,7 @@ class Trial:
         results = parallel(rows, lambda row: self.final_case(row, versions[row["target"]]))
         self.freeze("holdout-details.json", results)
         summaries, gates, flagged = {}, {}, []
+        quality_v2 = {}
         for target, variants in versions.items():
             ids = {r["id"] for r in rows if r["target"] == target}
             if not ids:
@@ -1099,6 +1101,7 @@ class Trial:
             subset = [x for x in results if x["id"] in ids]
             cases = scored_cases(subset, variants)
             summaries[target] = {s: scoring.summarize(cases, s) for s in variants}
+            quality_v2[target] = scoring.quality_report(cases, variants, self.cfg["scoring"])
             flagged.extend(x["id"] for x in cases if x["pending"])
             if "D" in variants:
                 gates[target] = self.validate(target, "D", subset, selection["clusters"][target])
@@ -1108,8 +1111,9 @@ class Trial:
         cases = scored_cases(results, shared)
         if not self.expanded_target:
             summaries["all"] = {arm: scoring.summarize(cases, arm) for arm in shared}
+            quality_v2["all"] = scoring.quality_report(cases, shared, self.cfg["scoring"])
         calls, usd = self.budget.usage()
-        report = dict(summary=summaries, stops=selection["stops"], gates=gates, calls=calls, usd=usd,
+        report = dict(summary=summaries, quality_v2=quality_v2, stops=selection["stops"], gates=gates, calls=calls, usd=usd,
                       flagged=flagged, saved_controls=len(self.controls or {}))
         write(self.root / "results.json", report)
         return report

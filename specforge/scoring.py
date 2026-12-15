@@ -12,7 +12,8 @@ def measurement_config(cfg):
     # New decision thresholds must not invalidate prior evidence or human judgments.
     post_evaluation = {"min_remedy_percent", "max_remedy_drop_pp", "max_recall_review_drop_pp"}
     quality = {k: v for k, v in cfg["scoring"]["quality"].items() if k not in post_evaluation}
-    return cfg | {"scoring": cfg["scoring"] | {"quality": quality}}
+    measured = {k: v for k, v in cfg["scoring"].items() if k != "composite"}
+    return cfg | {"scoring": measured | {"quality": quality}}
 
 
 def oracle(row, supplement):
@@ -204,6 +205,47 @@ def summarize(cases, arm):
     return dict(totals, **metrics(totals), quality=totals["points"]/n if n else None,
                 remedy_percent=50*totals["fix_units"]/totals["tp"] if totals["tp"] else None,
                 clean_fp=100*totals["noisy"]/totals["clean"] if totals["clean"] else None)
+
+
+def quality_v2(cases, arm, policy):
+    """Pool counts before computing rates. Keep report weights out of gate decisions."""
+    weights, mix = policy["weights"], policy["composite"]
+    summary = summarize(cases, arm)
+    expected = summary["tp"] + summary["fn"]
+    fields = [k for k in weights if k != "detection"]
+    maximum = expected * sum(weights[k] for k in fields)
+    earned = Counter()
+    defective = safe = risky = p1_correct = 0
+    for case in cases:
+        score = case["scores"][arm]
+        points = score["points"]
+        for point in points.values():
+            earned.update({k: point["scores"][k] for k in fields})
+        p1_correct += sum(points[d]["scores"]["severity"] > 0 for d in score["p1"] if d in points)
+        flags = set(score["flags"])
+        risk = bool(score.get("risks") or flags & {"remedy_changes_contract", "remedy_regresses"})
+        risky += risk
+        if score["tp"] + score["fn"]:
+            defective += 1
+            # Even a discarded duplicate can contain an unsafe alternative.
+            pending = flags & {"new", "uncertain", "invalid", "remedy_uncertain", "remedy_mixed"}
+            if (not risk and not pending and not score["fix_pending"] and not score["fn"]
+                    and points and all(p["scores"]["fix"] > 0 for p in points.values())):
+                safe += 1
+    axes = dict(detection=summary["f1"], content=100*sum(earned.values())/maximum if maximum else None,
+                safety=100*safe/defective if defective and weights["fix"] else None)
+    available = expected and all(axes[k] is not None for k in mix if mix[k])
+    overall = sum(axes[k]*mix[k] for k in mix if mix[k])/100 if available else None
+    p1_detected = sum(len(c["scores"][arm]["p1"]) for c in cases) - summary["p1_missed"]
+    return dict(**axes, overall=overall, defective_reviews=defective, risk_reviews=risky,
+                safe_reviews=safe if weights["fix"] else None, p1_missed=summary["p1_missed"],
+                p1_detected=p1_detected, p1_downgraded=p1_detected-p1_correct if weights["severity"] else None,
+                content_points={k: earned[k] for k in fields})
+
+
+def quality_report(cases, arms, policy):
+    return dict(composite=policy["composite"], weights=policy["weights"],
+                arms={a: quality_v2(cases, a, policy) for a in arms})
 
 
 def remedy_guard(cases, baseline, candidate, table, policy):
