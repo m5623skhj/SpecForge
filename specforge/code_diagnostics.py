@@ -29,12 +29,7 @@ For each file record the case that demonstrates its finding, or a challenging va
 case if clean. Record the observable effect, not advice. Set verdict to fail for
 a demonstrated violation, pass for agreement, or unclear for insufficient evidence.
 Each value should be short. Keep findings separate and self-contained."""
-EVIDENCE = STRUCTURED.replace(
-    '"contract":', '"requirement":["verbatim specification comment"],"contract":'
-).replace(
-    '"behavior":', '"implementation":["verbatim code line"],"behavior":'
-) + """
-Keep the two sources independent. For requirement, extract only explicit specification
+EVIDENCE_METHOD = """Keep the two sources independent. For requirement, extract only explicit specification
 comments. Derive contract and expected behavior from their words, never from what the
 implementation happens to do. Do not add preconditions to make the implementation fit.
 For implementation, independently extract the code lines that determine the result,
@@ -43,6 +38,11 @@ executable code and language semantics, never from what the comments promise.
 Quote complete lines from this file's new side without diff markers or indentation,
 keeping the # for comments. Use [] for absent evidence. Compare on the same case.
 Keep verdict at file level, outside behavior."""
+EVIDENCE = STRUCTURED.replace(
+    '"contract":', '"requirement":["verbatim specification comment"],"contract":'
+).replace(
+    '"behavior":', '"implementation":["verbatim code line"],"behavior":'
+) + "\n" + EVIDENCE_METHOD
 
 
 def candidate(base):
@@ -249,7 +249,7 @@ def run(root, cfg, *, live=False, prepare=False, evidence=False):
           Counter(e["error"] for e in errors), report["AC"]["gate"]["state"])
 
 
-def review(trial, row, version, run):
+def review(trial, row, version, run, *, decode=None):
     """Capture the same response that the existing review parser reads, once per PR."""
     local = copy(trial)
     traces = []
@@ -257,7 +257,7 @@ def review(trial, row, version, run):
     def capture(*args):
         answer, stats = trial.budget.call(*args)
         traces.append(observations(row["text"], answer))
-        return answer, stats
+        return (decode(answer) if decode else answer), stats
 
     local.budget = SimpleNamespace(call=capture)
     result = local.reviewer(row, version, run=run, keep_incomplete=True)
