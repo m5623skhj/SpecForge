@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from specforge import core, service, workflows
+from specforge import core, correction, criteria, service, workflows
 
 
 def finding(line, severity="P1"):
@@ -150,14 +150,15 @@ class PolicyTests(unittest.TestCase):
     @patch("specforge.workflows.output")
     @patch("specforge.benchmark.run_suite", return_value={"state":"pass"})
     def test_proposal_only_after_pass(self, suite, output, save, runner, ask, records, listing):
-        ask.return_value = (dict(rule="COMMON-01", trigger="empty input reaches an index access",
+        ask.return_value = (dict(rule="COMMON-01", cause="execution", trigger="empty input reaches an index access",
                                  contrast="a guard prevents the index access", reason="repeat"), {})
         workflows.improve({}, self.cfg)
         payload = json.loads(base64.b64decode(output.call_args.args[1]))
         self.assertEqual(payload["report"]["state"], "pass")
         base, candidate, _ = runner.call_args.args
-        self.assertIn("violation only when empty input reaches an index access", candidate[core.REVIEW])
-        self.assertIn("no violation on this ground when a guard prevents the index access", candidate[core.REVIEW])
+        self.assertIn("violation occurs when empty input reaches an index access", candidate[core.REVIEW])
+        self.assertIn("Insufficient alone if a guard prevents the index access", candidate[core.REVIEW])
+        self.assertIn(correction.CODE_CAUSES["execution"], candidate[core.REVIEW])
         self.assertEqual(sum(line.startswith("- ") for line in candidate[core.REVIEW].splitlines()), 5)
         self.assertEqual(base[core.RULES], candidate[core.RULES])
         self.assertEqual(payload["change"]["content"], candidate[core.REVIEW])
@@ -168,11 +169,41 @@ class PolicyTests(unittest.TestCase):
         output.assert_called_once()
         suite.assert_called_once()
 
+    def test_code_contract_changes_only_the_selected_conditions(self):
+        version = service.baseline()
+        training = [case(1), case(2)]
+        baseline = criteria.layout(version[core.REVIEW], version[core.RULES])
+        for cause, focus in correction.CODE_CAUSES.items():
+            def respond(prompt, payload, model):
+                self.assertIn(correction.CODE_GUIDANCE, prompt)
+                return dict(rule="COMMON-01", cause=cause, reason="evidence",
+                            trigger="a permitted input reaches an invalid access",
+                            contrast="an optional check is absent"), {}
+            proposal = workflows.propose(version, training, self.batch, self.cfg["model"], request=respond)
+            text = proposal["content"]
+            differences = [b for a, b in zip(baseline.splitlines(), text.splitlines(), strict=True) if a != b]
+            row, = differences
+            self.assertTrue(row.startswith("- COMMON-01 | "))
+            _, _, support, contrast = row.split(" | ")
+            self.assertIn(correction.OUTPUT_CHECK, support)
+            self.assertIn("permitted input reaches", support)
+            self.assertIn(correction.INPUT_CHECK, contrast)
+            self.assertIn("optional check is absent", contrast)
+            self.assertIn(correction.INDEPENDENT, contrast)
+            self.assertNotIn("violation only when", row)
+            self.assertIn("explicitly required handling", row)
+            self.assertIn("Omit advice", row)
+            self.assertIn(focus, row)
+            self.assertEqual(criteria.layout(text, version[core.RULES]), text)
+            self.assertIsNone(workflows.propose(version | {core.REVIEW: text}, training, self.batch,
+                                                self.cfg["model"], request=respond))
+        self.assertEqual(version, service.baseline())
+
     @patch("specforge.workflows.ask")
     def test_no_multiline_patch(self, ask):
         for edit in (dict(replacement="COMMON-01 Check bounds."), dict(trigger="a\nextra", contrast="b"),
                      dict(trigger="the call fails", contrast="only COMMON-02 applies")):
-            ask.return_value = (dict(rule="COMMON-01", reason="r", **edit), {})
+            ask.return_value = (dict(rule="COMMON-01", reason="r", cause="outside", **edit), {})
             with self.assertRaises(ValueError):
                 workflows.propose(service.baseline(), [case(1), case(2)], self.batch, self.cfg["model"])
 

@@ -93,7 +93,8 @@ def feedback(event, cfg):
 
 
 def propose(version, training, batch, model, *, request=None, skill_edit=True):
-    prompt, catalog = REVIEWERS[target_of(version)]
+    target = target_of(version)
+    prompt, catalog = REVIEWERS[target]
     rules = eligible(training, batch)
     if not rules:
         return None
@@ -120,6 +121,8 @@ def propose(version, training, batch, model, *, request=None, skill_edit=True):
                              "\n" + correction.GUIDANCE +
                              "\nUse confirmed reasons and findings only. Explain the rejected inference "
                              "and the real defect preserved in reason. Return null if unsupported.")
+            if target == "code":
+                instructions += "\nOnly for a rule in false_positive_rules. " + correction.CODE_GUIDANCE
     change, _ = request(instructions, payload, model)
     rule = change["rule"]
     if rule is None:
@@ -129,6 +132,10 @@ def propose(version, training, batch, model, *, request=None, skill_edit=True):
     if skill_edit:
         template = (correction.template(rule, version[catalog]) if rule in repeated else
                     criteria.template(dict(rule=rule, kind="false_positive"), {}, version[catalog]))
+        if target == "code" and rule in repeated:
+            change = change.copy()
+            template = correction.code_template(template, change.pop("cause", None))
+            require(template, "Expected a supported code error cause")
         line = criteria.render(template, change)
         require(line and clean(line) == line and clean(change["reason"]) == change["reason"],
                 "Invalid or sensitive review conditions")

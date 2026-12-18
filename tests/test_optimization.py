@@ -167,6 +167,27 @@ class OptimizationTests(unittest.TestCase):
         self.trial.correct_fp = True
         self.check_proposal(True)
 
+    def test_code_contract_uses_one_closed_cause_and_preserves_reviewer_input(self):
+        self.trial.correct_fp = self.trial.code_contract = True
+        self.check_proposal(True)
+        for invalid in (None, [], "outside | extra", "new cause"):
+            self.assertIsNone(correction.code_template(correction.CONDITIONS, invalid))
+
+    def test_split_checks_reuse_clauses_and_replay_the_old_joint_condition(self):
+        pattern = correction.template("COMMON-01", self.trial.versions["code"][core.RULES])
+        old = correction.code_template(pattern, "outside", independent=False)
+        new = correction.code_template(pattern, "outside")
+        self.assertIn(correction.CODE_SUPPORT, old)
+        self.assertNotIn(correction.OUTPUT_CHECK, old)
+        self.assertIsNone(correction.code_template(new, "outside"))
+        clauses = dict(trigger="an allowed case returns the wrong value",
+                       contrast="a caller promises a restricted domain")
+        for template in (old, new):
+            row = criteria.render(template, clauses)
+            self.assertTrue(adaptive.duplicate(template, clauses, [row], 100))
+            self.assertEqual(row.count(clauses["trigger"]), 1)
+            self.assertEqual(row.count(clauses["contrast"]), 1)
+
     def test_success_preservation_changes_only_generator_input(self):
         self.trial.correct_fp = self.trial.preserve_success = True
         self.check_proposal(True)
@@ -424,6 +445,8 @@ class OptimizationTests(unittest.TestCase):
             expected = criteria.PROMPT if uniform else adaptive.PROMPT
             if t.correct_fp:
                 expected += "\n" + correction.PROMPT
+                if t.code_contract:
+                    expected += "\n" + correction.CODE_GUIDANCE
             if t.preserve_success and self.hit["decisions"][0]["fix"] == 2:
                 expected += "\n" + generation.PRESERVE_SUCCESS
                 self.assertEqual([x["case"] for x in payload["successful_repairs"]], ["hit"])
@@ -436,12 +459,17 @@ class OptimizationTests(unittest.TestCase):
             fields = model["_response_format"]["json_schema"]["schema"]["properties"]["candidates"]["items"]
             if t.correct_fp:
                 self.assertEqual(fields["properties"]["checks"], correction.CHECKS)
+                if t.code_contract:
+                    self.assertEqual(fields["properties"]["cause"]["enum"], list(correction.CODE_CAUSES))
+                else:
+                    self.assertNotIn("cause", fields["properties"])
                 tasks = payload["correction"]
                 self.assertEqual({q["case"] for q in tasks}, set(payload["cluster"]["cases"]) | {"hit"})
                 checks = [dict(task=q["task"], decision=q["decision"], why="guard controls access",
                                quote="return a[0]" + (" if a else None" if q["decision"] == "exclude" else ""))
                           for q in tasks]
                 return dict(candidates=[dict(strategy=method, reason="ok", checks=checks,
+                                             **({"cause": "execution"} if t.code_contract else {}),
                                              trigger="the index exceeds the list length",
                                              contrast="a guard prevents access")]), stats
             if uniform:
@@ -464,6 +492,10 @@ class OptimizationTests(unittest.TestCase):
             options = t.generate("code", plan, [])
         self.assertEqual(ask.call_count, 3)
         self.assertEqual(list(options), ["evidence"])
+        if t.code_contract:
+            self.assertIn(correction.CODE_CAUSES["execution"], options["evidence"]["replacement"])
+            self.assertIn(correction.OUTPUT_CHECK, options["evidence"]["replacement"])
+            self.assertIn(correction.INPUT_CHECK, options["evidence"]["replacement"])
         if uniform:
             template = criteria.template if t.correct_fp else generation.focused_template
             previous = template(plan["cluster"], examples, t.versions["code"][core.RULES])
@@ -1331,6 +1363,8 @@ class OptimizationTests(unittest.TestCase):
                 patch.object(trial, "screen") as screen, patch.object(trial, "final") as final:
             report = trial.run(candidates_only=True)
             self.assertEqual(experiment.read(trial.root / "search-config.json")["version"], "v10")
+            self.assertTrue(experiment.read(trial.root / "search-config.json")["code_contract"])
+            self.assertTrue(experiment.read(trial.root / "search-config.json")["independent_checks"])
             select.assert_called_once()
             screen.assert_not_called()
             final.assert_not_called()

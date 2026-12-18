@@ -3,6 +3,31 @@ from . import criteria
 
 
 CONDITIONS = "violation only when {trigger} | no violation on this ground when {contrast}"
+CODE_GUIDANCE = """For a code false-positive correction also return a single cause. Infer the recurring
+unsupported inference from the confirmed examples. Choose advice for an optional improvement,
+outside for an excluded input, or execution for a mistaken prediction about reachable behavior.
+Use the trigger to describe an actual violation on a permitted case or of required rejection.
+The contrast must identify only the unsupported inference. Do not invent defaults, callers
+or preconditions. Preserve independent defects, even on the same line. If none of
+these causes is supported, decline the edit."""
+CODE_SUPPORT = ("Require a reachable case within all stated preconditions. For excluded inputs "
+                "check only explicitly required handling, including rejection. Show the case "
+                "and actual versus required behavior in condition and evidence")
+CODE_CONTRAST = ("Omit advice without a proven failure. Missing checks alone establish neither "
+                 "a requirement nor an input restriction. Before dismissing mixed claims, "
+                 "test allowed boundaries independently and retain actual failures")
+CODE_CAUSES = {
+    "advice": "Do not assume unstated defaults, testing or documentation duties",
+    "outside": "Check allowed endpoints and any visible caller that violates a callee precondition",
+    "execution": "Trace guards, returns and exceptions before claiming the failure is reachable",
+}
+OUTPUT_CHECK = ("Output check. Assume valid inputs. Trace a case that challenges the required "
+                "result or state. Vary permitted values and test equality at limits. Report a "
+                "mismatch even when validation is unnecessary")
+INPUT_CHECK = ("Input check. Independently flag violated rejection duties or a visible caller "
+               "breaking a precondition. For excluded inputs check only explicitly required handling")
+INDEPENDENT = ("Run both checks. Omit advice. A contrast cancels only its own claim. "
+               "Give each failure's case, expected and actual behavior")
 WITNESS_RULE = "SPEC-003"
 WITNESS = (" Before reporting, state in evidence either two incompatible verdicts allowed "
            "by the same stated facts and why both fit, or the specific obstacle that "
@@ -34,6 +59,23 @@ CHECKS = dict(type="array", items=dict(
 
 def template(rule, catalog):
     return f"{rule} | {criteria.catalog_tests(catalog)[rule]} | {CONDITIONS}"
+
+
+def code_template(pattern, cause, *, independent=True):
+    """Compile an evidence-specific decision into just the two editable cells."""
+    if not isinstance(cause, str) or cause not in CODE_CAUSES:
+        return None
+    if independent:
+        # A training contrast can refute one allegation, never veto the other check.
+        prefix, marker, rest = pattern.rpartition(CONDITIONS)
+        if not marker or rest:
+            return None
+        return (f"{prefix}{OUTPUT_CHECK}. A violation occurs when {{trigger}}. | "
+                f"{INPUT_CHECK}. Insufficient alone if {{contrast}}. "
+                f"{CODE_CAUSES[cause]}. {INDEPENDENT}.")
+    # Historical v13.4 search ledgers include the exact original rendered row.
+    support, contrast = pattern.rsplit(" | ", 1)
+    return f"{support}. {CODE_SUPPORT}. | {contrast}. {CODE_CONTRAST}. {CODE_CAUSES[cause]}."
 
 
 def is_witness_row(line):

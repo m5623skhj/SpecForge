@@ -37,6 +37,42 @@ class IndependentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "original v13.3"):
                 study.frozen_versions(SimpleNamespace())
 
+    def test_evidence_comparison_requires_both_frozen_versions_and_their_link(self):
+        previous = {"version": {"prompt": "prior"}}
+        current = {"version": {"prompt": "new"}, "source": study.fingerprint(previous)}
+        pins = tuple(study.fingerprint(x["version"]) for x in (previous, current))
+        for old, new in [(previous, dict(current, source="other")),
+                         (previous, dict(current, version={"prompt": "changed"})),
+                         (current, previous | {"source": study.fingerprint(current)})]:
+            with patch.object(study, "REVIEWERS", pins), patch.object(study, "read", side_effect=[{}, old, new]):
+                with self.assertRaisesRegex(ValueError, "frozen v13.6"):
+                    study.frozen_versions(SimpleNamespace(), evidence=True)
+
+    def test_evidence_sample_cannot_be_replaced_by_old_panel(self):
+        with patch.object(study, "read", return_value=[]), patch.object(study, "SAMPLE", study.fingerprint([])):
+            with self.assertRaisesRegex(ValueError, "sample changed"):
+                study.panel(Path("panel"), SimpleNamespace(), evidence=True)
+
+    def test_extension_reuses_only_complete_historical_pairs(self):
+        rows = [row(f"file{i//2}.py", f"return {i}", i % 2) for i in range(100)]
+        saved = [dict(id=r["id"], run=n) for r in rows[:20] for n in (1, 2, 3)]
+        self.assertEqual(study.extension_rows(rows, saved, 3), rows[20:])
+        for invalid in [saved[1:], saved[:-1] + saved[:1], saved[3:] + [dict(id="other", run=n)
+                                                                      for n in (1, 2, 3)]]:
+            with self.assertRaises(ValueError):
+                study.extension_rows(rows, invalid, 3)
+        rows[20]["group"] = rows[0]["group"]
+        with self.assertRaisesRegex(ValueError, "Reused discovery group"):
+            study.extension_rows(rows, saved, 3)
+
+    def test_extension_checks_original_and_new_samples(self):
+        with patch.object(study, "read", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "extension sample"):
+                study.panel(Path("panel"), SimpleNamespace(), evidence=True, fifty=True)
+            with patch.object(study, "EXTENSION", study.fingerprint([])):
+                with self.assertRaisesRegex(ValueError, "sample changed"):
+                    study.panel(Path("panel"), SimpleNamespace(), evidence=True, fifty=True)
+
     def test_count_confirmed_findings_separately_from_pr_flags(self):
         def arm(matches):
             return dict(review=dict(findings=[dict(rule=study.prior.RULE) for _ in matches]),

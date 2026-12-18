@@ -71,6 +71,8 @@ class Trial:
     adaptive = False
     uniform = False
     correct_fp = False
+    code_contract = False
+    independent_checks = True
     preserve_success = False
     separate_repair = False
     require_witness = False
@@ -453,6 +455,8 @@ class Trial:
                 fields.update(trigger=dict(type="string"), contrast=dict(type="string"))
             if "correction" in payload:
                 fields["checks"] = correction.CHECKS
+                if "code_causes" in payload:
+                    fields["cause"] = dict(type="string", enum=list(correction.CODE_CAUSES))
             if "operation" in payload:
                 fields.update({key: dict(type="string") for key in exploration.slots(payload["strategies"][0])})
             model = model | {"_response_format": candidate_format(fields)}
@@ -501,6 +505,7 @@ class Trial:
         cluster = plan["cluster"]
         strategies = list(HYPOTHESES)[:self.policy["max_candidates"]]
         correcting = self.correct_fp and cluster["kind"] == "false_positive"
+        code_contract = correcting and target == "code" and self.code_contract
         proofs = {}
         examples = plan["examples"]
         ids = training_panel(plan, self.policy)
@@ -609,6 +614,9 @@ class Trial:
                         if not payload["correction"]:
                             continue
                         prompt += "\n" + correction.PROMPT
+                        if code_contract:
+                            prompt += "\n" + correction.CODE_GUIDANCE
+                            payload["code_causes"] = correction.CODE_CAUSES
                         template = correction.template(rule, original)
                     else:
                         make_template = criteria.template if self.uniform else generation.focused_template
@@ -651,15 +659,21 @@ class Trial:
                 if not correction.valid_checks(payload, c):
                     continue
                 evidence_checks = c.pop("checks")
+            pattern = payload.get("template")
+            if code_contract:
+                pattern = correction.code_template(pattern, c.pop("cause", None),
+                                                   independent=self.independent_checks)
+                if not pattern:
+                    continue
             if self.adaptive:
                 if self.uniform:
-                    line = criteria.render(payload["template"], c)
+                    line = criteria.render(pattern, c)
                     if strategy == "prune" and line and len(line) >= len(prune):
                         continue
                 else:
                     line = adaptive.render(strategy, rule, payload.get("template"), c, prune)
                 threshold = self.policy["exploration"]["duplicate_overlap_percent"]
-                if line and strategy != "prune" and adaptive.duplicate(payload["template"], c, seen, threshold):
+                if line and strategy != "prune" and adaptive.duplicate(pattern, c, seen, threshold):
                     continue
                 if self.uniform and line and strategy != "prune" and prior:
                     if correcting and adaptive.duplicate(criteria.template(cluster, visible, original),
@@ -1248,8 +1262,14 @@ class Trial:
             revision = "v10.4"
         if self.defect_first:
             revision = "v10.5"
+        # Old frozen experiments must replay their original generator unchanged.
         if self.verify_only:
-            revision = read(self.root / "search-config.json").get("version")
+            saved = read(self.root / "search-config.json")
+            revision = saved.get("version")
+            self.code_contract = saved.get("code_contract", False)
+            self.independent_checks = saved.get("independent_checks", False)
+        else:
+            self.code_contract = revision == "v10" and self.expanded_target in (None, "code")
         self.preserve_success = revision == "v10.2"
         self.separate_repair = revision == "v10.3"
         self.require_witness = revision == "v10.4"
@@ -1280,6 +1300,15 @@ class Trial:
             instructions.extend([criteria.PROMPT, criteria.HEADER, criteria.DEFAULT, criteria.CONDITIONS])
         if self.correct_fp:
             instructions.extend([correction.PROMPT, correction.REVIEW, correction.CONDITIONS, correction.CHECKS])
+        if self.code_contract:
+            config["code_contract"] = True
+            if self.independent_checks:
+                config["independent_checks"] = True
+                instructions.extend([correction.CODE_GUIDANCE, correction.CODE_CAUSES,
+                                     correction.OUTPUT_CHECK, correction.INPUT_CHECK, correction.INDEPENDENT])
+            else:
+                instructions.extend([correction.CODE_GUIDANCE, correction.CODE_SUPPORT,
+                                     correction.CODE_CONTRAST, correction.CODE_CAUSES])
         if self.preserve_success:
             instructions.append(generation.PRESERVE_SUCCESS)
         if self.separate_repair or self.require_witness or self.defect_first:
