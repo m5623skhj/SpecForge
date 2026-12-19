@@ -89,10 +89,10 @@ def evaluate(trial, version, row, saved):
     return dict(result, run=number, group=row["group"], target=prior.TARGET, split="validation", checks=checks)
 
 
-def comparisons(results, refs, cfg):
+def comparisons(results, refs, cfg, arms=ARMS):
     reports = {}
-    for i, left in enumerate(ARMS):
-        for right in ARMS[i+1:]:
+    for i, left in enumerate(arms):
+        for right in arms[i+1:]:
             pairs = [dict(r, arms={"A": r["arms"][left], "C": r["arms"][right]}) for r in results]
             reports[f"{left}-{right}"] = independent.report(pairs, refs, cfg)
     return reports
