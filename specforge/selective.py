@@ -56,10 +56,10 @@ def decode_evidence(answer):
     return dict(answer, findings=findings)
 
 
-def review_once(local, row, version, number):
+def review_once(local, row, version, number, *, decode=decode_evidence):
     """Retry only a missing findings field, never a valid empty or poorly graded review."""
     try:
-        return diag.review(local, row, version, number, decode=decode_evidence)
+        return diag.review(local, row, version, number, decode=decode)
     except KeyError as exc:
         if exc.args != ("findings",) or local.policy["replication"]["max_rechecks"] < 1:
             raise
@@ -70,7 +70,7 @@ def review_once(local, row, version, number):
             return local.budget.call("missing-findings-" + name, *args)
 
     retry.budget = RetryBudget()
-    review, checks = diag.review(retry, row, version, number, decode=decode_evidence)
+    review, checks = diag.review(retry, row, version, number, decode=decode)
     for record in checks.values():
         record["retry"] = "missing-findings"
     return review, checks
@@ -117,11 +117,11 @@ def evidence_index(results, rows):
     return index
 
 
-def rule_counts(results, refs):
+def rule_counts(results, refs, arms=ARMS):
     """Count misses by the reference rule and confirmed false claims by the reported rule."""
     expected = Counter(ref["rule"] for row in results for ref in refs[row["id"]])
     counts = {}
-    for arm in ARMS:
+    for arm in arms:
         missed, false = Counter(), Counter()
         for row in results:
             entry = row["arms"][arm]
@@ -142,12 +142,9 @@ def remaining(policy, pairs, pilots):
     return limits
 
 
-def run(root, cfg, *, prepare=False, live=False, sample=False):
-    require(not (prepare and live), "Select one mode")
-    trial = optimization.Trial(expanded.ROOT, cfg, output=root, expanded_target=prior.TARGET)
-    trial.verify_only = not (prepare or live)
+def frozen_panel(trial, cfg):
+    """Replay both frozen controls offline and require exact coverage of the paired panel."""
     versions, old = independent.frozen_versions(trial, evidence=True)
-    version = candidate(versions["A"], versions["C"])
     panel = independent.panel(independent.FIFTY_ROOT, trial, evidence=True, fifty=True)
     rows = {r["id"]: r for r in panel}
     controls = independent.run(independent.FIFTY_ROOT, cfg, fifty=True)
@@ -155,6 +152,15 @@ def run(root, cfg, *, prepare=False, live=False, sample=False):
     archive = {(s["run"], s["id"]): s for s in controls}
     require(len(controls) == len(archive) and set(archive) == {(i, cid) for i in runs for cid in rows},
             "Unpaired historical reviews")
+    return versions, panel, rows, runs, controls, archive
+
+
+def run(root, cfg, *, prepare=False, live=False, sample=False):
+    require(not (prepare and live), "Select one mode")
+    trial = optimization.Trial(expanded.ROOT, cfg, output=root, expanded_target=prior.TARGET)
+    trial.verify_only = not (prepare or live)
+    versions, panel, rows, runs, controls, archive = frozen_panel(trial, cfg)
+    version = candidate(versions["A"], versions["C"])
     policy = trial.policy["replication"]
     limits = remaining(policy, len(controls), [experiment.Budget(p / "ledger", {}, offline=True) for p in PILOTS])
     trial.freeze("protocol.json", dict(controls=fingerprint(controls), panel=fingerprint(panel),
